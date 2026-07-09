@@ -5,6 +5,7 @@ import type { CartItem, Discount, MenuCategory, MenuItem, Order, PaymentMethod, 
 import { calculateTotals, downloadFile, formatDateLong, isPromoActive, makeOrderNumber, makePreviewNumber, mergeAfterFiveDefaults, parseNumber, readFileDataUrl, readFileText, receiptClass, rupiah, todayInput, uid } from "./utils";
 import { isSupabaseConfigured, supabasePublishableKey, supabaseUrl } from "./lib/supabaseClient";
 import { pullSupabaseToLocal, pushLocalToSupabase } from "./lib/storageAdapter";
+import { connectThermalPrinter, directPrintThermal, isDirectThermalSupported } from "./lib/thermalPrinter";
 
 type Page = "pos" | "holds" | "recap" | "history" | "promos" | "menu" | "settings";
 
@@ -176,7 +177,7 @@ function App() {
     const order = buildOrder(status, true);
     if (!order) return;
     setReceiptOrder(order);
-    if (print) setTimeout(() => window.print(), 120);
+    if (print) setTimeout(() => window.print(), data.settings.printer.autoOpenBillPreview ? 160 : 80);
   };
 
   const reopenOrder = (order: Order) => {
@@ -449,6 +450,15 @@ function App() {
                   alert(error instanceof Error ? error.message : "Pull failed.");
                 }
               }}
+              onConnectPrinter={async () => {
+                try {
+                  const name = await connectThermalPrinter();
+                  setData({ ...data, settings: { ...data.settings, printer: { ...data.settings.printer, lastConnectedPrinterName: name } } });
+                  alert(`Printer connected: ${name}`);
+                } catch (error) {
+                  alert(error instanceof Error ? error.message : "Printer connection failed.");
+                }
+              }}
             />
           )}
         </main>
@@ -539,41 +549,56 @@ function OrderTable({ title, orders, onView, onPrint, onEdit, onPaid, onCancel }
 }
 
 function ReceiptModal({ order, settings, onClose }: { order: Order; settings: PosData["settings"]; onClose: () => void }) {
+  const [directMessage, setDirectMessage] = useState("");
+  const printLabel = order.status === "Paid" ? "Print Receipt" : "Print Bill";
   return (
     <div className="modal">
       <div className="modal-card receipt-modal">
-        <div className="modal-actions no-print">
-          <button onClick={onClose}>Tutup</button>
-          <button className="primary" onClick={() => setTimeout(() => window.print(), 50)}><Printer size={16} /> Cetak Struk</button>
+        <div className="modal-actions thermal-actions no-print">
+          <button className="primary" onClick={() => setTimeout(() => window.print(), 50)}><Printer size={16} /> {printLabel}</button>
+          {isDirectThermalSupported() && (
+            <button onClick={async () => {
+              try {
+                await directPrintThermal(order, settings);
+              } catch (error) {
+                setDirectMessage(error instanceof Error ? error.message : "Direct print failed. Gunakan Browser Print.");
+              }
+            }}>Direct Print Thermal</button>
+          )}
+          <button onClick={onClose}>Close</button>
         </div>
-        <PrintableReceipt order={order} settings={settings} />
+        {!isDirectThermalSupported() && <p className="printer-note no-print">Direct print belum didukung di browser ini. Gunakan Browser Print.</p>}
+        {directMessage && <p className="printer-note no-print">{directMessage}</p>}
+        <ThermalReceipt order={order} settings={settings} />
       </div>
     </div>
   );
 }
 
-function PrintableReceipt({ order, settings }: { order: Order; settings: PosData["settings"] }) {
+function ThermalReceipt({ order, settings }: { order: Order; settings: PosData["settings"] }) {
   const show = settings.receiptVisibility;
+  const printer = settings.printer;
+  const statusText = order.status === "Paid" ? "PAID" : order.status === "Partial" ? "PARTIAL / BELUM LUNAS" : order.status === "Hold" ? "HOLD / BELUM LUNAS" : "BELUM LUNAS";
   return (
-    <div className="print-area">
-      <div className={receiptClass(settings.receiptSize)}>
-        {show.logo && settings.logoDataUrl && <img className="receipt-logo" src={settings.logoDataUrl} alt="Logo" />}
+    <div className={`thermal-print-area thermal-${printer.receiptWidth === "58mm" ? "58" : "80"}`}>
+      <div className={`receipt thermal-receipt ${printer.density}`}>
+        {show.logo && printer.showThermalLogo && settings.logoDataUrl && <img className="receipt-logo" src={settings.logoDataUrl} alt="Logo" />}
         {show.cafeName && <h2>{settings.cafeName || "AFTER FIVE"}</h2>}
-        {show.instagram && settings.instagram && <p>Instagram: {settings.instagram}</p>}
-        {show.contact && settings.contact && <p>WA/Kontak: {settings.contact}</p>}
+        {printer.showThermalContact && show.instagram && settings.instagram && <p>Instagram: {settings.instagram}</p>}
+        {printer.showThermalContact && show.contact && settings.contact && <p>WA/Kontak: {settings.contact}</p>}
         {show.address && settings.address && <p>{settings.address}</p>}
         <hr />
-        <p>No: {order.orderNumber}</p>
-        <p className={`receipt-status ${order.status.toLowerCase()}`}>{order.status === "Paid" ? "PAID" : "BELUM LUNAS / UNPAID BILL"}</p>
+        {printer.showQrOrderNumber && <p>No: {order.orderNumber}</p>}
+        <p className={`receipt-status ${order.status.toLowerCase()}`}>{statusText}</p>
         <p>{new Date(order.createdAt).toLocaleString("id-ID")}</p>
         {order.customerName && <p>Pesanan: {order.customerName}</p>}
         {show.cashier && order.cashierName && <p>Kasir: {order.cashierName}</p>}
         {show.paymentMethod && <p>Status: {order.status}</p>}
         <hr />
         {order.items.map((item) => (
-          <div className="receipt-line" key={item.id}>
-            <span>{item.name}<small>{item.quantity} x {rupiah(item.price)}</small></span>
-            <b>{rupiah(item.price * item.quantity)}</b>
+          <div className="thermal-item" key={item.id}>
+            <span>{item.name}</span>
+            <div className="receipt-line"><small>{item.quantity} x {rupiah(item.price)}</small><b>{rupiah(item.price * item.quantity)}</b></div>
           </div>
         ))}
         <hr />
@@ -742,9 +767,10 @@ function MenuPage({ categories, items, setCategories, setItems, onRestoreDefault
   );
 }
 
-function SettingsPage({ data, setData, logoInput, importInput, onLogo, onExport, onImport, onClear, onSync, onPull }: { data: PosData; setData: (data: PosData) => void; logoInput: React.RefObject<HTMLInputElement | null>; importInput: React.RefObject<HTMLInputElement | null>; onLogo: (file?: File) => void; onExport: () => void; onImport: (file?: File) => void; onClear: () => void; onSync: () => void; onPull: () => void }) {
+function SettingsPage({ data, setData, logoInput, importInput, onLogo, onExport, onImport, onClear, onSync, onPull, onConnectPrinter }: { data: PosData; setData: (data: PosData) => void; logoInput: React.RefObject<HTMLInputElement | null>; importInput: React.RefObject<HTMLInputElement | null>; onLogo: (file?: File) => void; onExport: () => void; onImport: (file?: File) => void; onClear: () => void; onSync: () => void; onPull: () => void; onConnectPrinter: () => void }) {
   const settings = data.settings;
   const patch = (next: Partial<typeof settings>) => setData({ ...data, settings: { ...settings, ...next } });
+  const patchPrinter = (next: Partial<typeof settings.printer>) => patch({ printer: { ...settings.printer, ...next } });
   const patchVisible = (key: keyof typeof settings.receiptVisibility, value: boolean) => patch({ receiptVisibility: { ...settings.receiptVisibility, [key]: value } });
   return (
     <section className="panel">
@@ -787,6 +813,30 @@ function SettingsPage({ data, setData, logoInput, importInput, onLogo, onExport,
           <button onClick={onExport}><Download size={16} /> Export backup JSON</button>
           <button onClick={() => importInput.current?.click()}><Upload size={16} /> Import backup JSON</button>
         </div>
+      </div>
+      <div className="data-panel printer-panel">
+        <h2>Settings &gt; Printer</h2>
+        <div className="form-grid">
+          <label>Printer profile<select value={settings.printer.profile} onChange={(event) => patchPrinter({ profile: event.target.value as typeof settings.printer.profile })}><option value="browser">Browser Print</option><option value="iware-q280">iWare Q280 / ESC-POS Experimental</option></select></label>
+          <label>Default receipt width<select value={settings.printer.receiptWidth} onChange={(event) => patchPrinter({ receiptWidth: event.target.value as "58mm" | "80mm", })}><option value="80mm">80mm</option><option value="58mm">58mm</option></select></label>
+          <label>Receipt density<select value={settings.printer.density} onChange={(event) => patchPrinter({ density: event.target.value as typeof settings.printer.density })}><option value="compact">Compact</option><option value="normal">Normal</option></select></label>
+          <label>Paper cut instruction<select value={settings.printer.paperCut} onChange={(event) => patchPrinter({ paperCut: event.target.value as typeof settings.printer.paperCut })}><option value="auto">Auto cut if supported</option><option value="manual">Manual tear</option></select></label>
+          <label className="check"><input type="checkbox" checked={settings.printer.autoOpenBillPreview} onChange={(event) => patchPrinter({ autoOpenBillPreview: event.target.checked })} /> Auto open bill preview before print</label>
+          <label className="check"><input type="checkbox" checked={settings.printer.showThermalLogo} onChange={(event) => patchPrinter({ showThermalLogo: event.target.checked })} /> Show logo on thermal receipt</label>
+          <label className="check"><input type="checkbox" checked={settings.printer.showThermalContact} onChange={(event) => patchPrinter({ showThermalContact: event.target.checked })} /> Show Instagram/contact</label>
+          <label className="check"><input type="checkbox" checked={settings.printer.showQrOrderNumber} onChange={(event) => patchPrinter({ showQrOrderNumber: event.target.checked })} /> Show QR/order number</label>
+        </div>
+        <div className="stat-grid">
+          <Stat label="Printer mode" value={settings.printer.profile === "browser" ? "Browser print mode active" : "ESC/POS experimental"} />
+          <Stat label="ESC/POS support" value={isDirectThermalSupported() ? "Detected" : "Not detected"} />
+          <Stat label="Last printer" value={settings.printer.lastConnectedPrinterName || "-"} />
+        </div>
+        <div className="actions">
+          <button disabled={!isDirectThermalSupported()} onClick={onConnectPrinter}>Connect Thermal Printer</button>
+        </div>
+        <p className="help-text">Untuk HP Android, pair printer iWare Q280 di Bluetooth terlebih dahulu. Untuk mode Browser Print, pilih printer thermal di print dialog. Untuk hasil struk memanjang otomatis, gunakan paper size 80mm/roll/continuous di driver printer jika tersedia.</p>
+        <p className="help-text">Direct ESC/POS adalah experimental dan tergantung dukungan browser + tipe Bluetooth printer. Browser print tetap mode utama.</p>
+        <p className="help-text">Jika Chrome menampilkan URL/tanggal di struk, matikan headers/footers pada dialog print.</p>
       </div>
     </section>
   );

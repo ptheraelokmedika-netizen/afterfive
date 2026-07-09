@@ -3,6 +3,9 @@ export type PaymentMethod = "Cash" | "QRIS" | "Debit" | "Transfer" | "E-wallet" 
 export type PaymentStatus = "Paid" | "Hold" | "Partial" | "Cancelled" | "Unpaid";
 export type ReceiptSize = "58mm" | "80mm" | "A5" | "A4";
 export type MenuItemType = "food" | "drink";
+export type PrinterProfile = "browser" | "iware-q280";
+export type ReceiptDensity = "compact" | "normal";
+export type PaperCutMode = "auto" | "manual";
 
 export interface MenuCategory {
   id: string;
@@ -112,7 +115,20 @@ export interface StoreSettings {
   footerNote: string;
   receiptSize: ReceiptSize;
   autoOpenReceipt: boolean;
+  printer: PrinterSettings;
   receiptVisibility: ReceiptVisibility;
+}
+
+export interface PrinterSettings {
+  profile: PrinterProfile;
+  receiptWidth: "58mm" | "80mm";
+  density: ReceiptDensity;
+  autoOpenBillPreview: boolean;
+  showThermalLogo: boolean;
+  showThermalContact: boolean;
+  showQrOrderNumber: boolean;
+  paperCut: PaperCutMode;
+  lastConnectedPrinterName: string;
 }
 
 export interface PosData {

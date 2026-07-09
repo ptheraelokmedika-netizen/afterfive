@@ -776,13 +776,48 @@ th {
   margin-bottom: 12px;
 }
 
+.thermal-actions {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: #fffdfa;
+  padding-bottom: 8px;
+}
+
+.printer-note,
+.help-text {
+  color: #6c7474;
+  font-size: 13px;
+  margin: 8px 0;
+}
+
 .receipt {
   background: white;
   color: #101515;
-  padding: 14px;
+  padding: 4mm;
   margin: 0 auto;
   font-family: "Courier New", monospace;
   font-size: 12px;
+  line-height: 1.25;
+}
+
+.thermal-print-area {
+  width: 80mm;
+  margin: 0 auto;
+  background: white;
+}
+
+.thermal-58 {
+  width: 58mm;
+}
+
+.thermal-80 {
+  width: 80mm;
+}
+
+.thermal-receipt.compact {
+  font-size: 11px;
+  line-height: 1.18;
 }
 
 .receipt-58 {
@@ -807,31 +842,32 @@ th {
 
 .receipt h2 {
   text-align: center;
-  font-size: 18px;
-  margin-bottom: 6px;
+  font-size: 15px;
+  margin-bottom: 4px;
 }
 
 .receipt p {
-  margin: 4px 0;
+  margin: 3px 0;
   text-align: center;
 }
 
 .receipt hr {
   border: 0;
   border-top: 1px dashed #333;
-  margin: 10px 0;
+  margin: 6px 0;
 }
 
 .receipt-logo {
   display: block;
-  max-width: 72px;
-  max-height: 72px;
+  max-width: 48px;
+  max-height: 48px;
   object-fit: contain;
-  margin: 0 auto 8px;
+  margin: 0 auto 6px;
 }
 
 .receipt-line {
-  margin: 6px 0;
+  margin: 4px 0;
+  align-items: flex-start;
 }
 
 .receipt-line small {
@@ -841,9 +877,16 @@ th {
 .receipt-total {
   display: flex;
   justify-content: space-between;
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 800;
   margin-top: 10px;
+}
+
+.thermal-item {
+  display: grid;
+  gap: 2px;
+  margin: 5px 0;
+  overflow-wrap: anywhere;
 }
 
 .thanks {
@@ -990,14 +1033,31 @@ th {
   .receipt-58,
   .receipt-80,
   .receipt-a5,
-  .receipt-a4 {
+  .receipt-a4,
+  .thermal-print-area {
     width: min(100%, 80mm);
     min-height: auto;
-    padding: 12px;
+  }
+
+  .thermal-58 {
+    width: min(100%, 58mm);
+  }
+
+  .thermal-actions {
+    position: sticky;
+    inset: auto 0 0 0;
+    display: grid;
+    grid-template-columns: 1fr;
+    margin-top: 8px;
   }
 }
 
 @media print {
+  @page {
+    size: 80mm auto;
+    margin: 0;
+  }
+
   body * {
     visibility: hidden;
   }
@@ -1008,22 +1068,45 @@ th {
   }
 
   .print-area,
-  .print-area * {
+  .print-area *,
+  .thermal-print-area,
+  .thermal-print-area * {
     visibility: visible;
   }
 
-  .print-area {
+  .print-area,
+  .thermal-print-area {
     position: absolute;
     left: 0;
     top: 0;
-    width: 100%;
     margin: 0;
     background: white;
+  }
+
+  .print-area {
+    width: 100%;
+  }
+
+  .thermal-print-area {
+    width: 80mm;
+    padding: 0;
+    box-sizing: border-box;
+  }
+
+  .thermal-print-area.thermal-58 {
+    width: 58mm;
+  }
+
+  .thermal-print-area.thermal-80 {
+    width: 80mm;
   }
 
   .receipt {
     box-shadow: none;
     margin: 0;
+    width: 100%;
+    min-height: auto;
+    padding: 4mm;
   }
 
   .recap-print {

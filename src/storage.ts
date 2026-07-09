@@ -12,6 +12,17 @@ export const defaultSettings: StoreSettings = {
   footerNote: "Terima kasih.",
   receiptSize: "80mm",
   autoOpenReceipt: true,
+  printer: {
+    profile: "browser",
+    receiptWidth: "80mm",
+    density: "compact",
+    autoOpenBillPreview: true,
+    showThermalLogo: true,
+    showThermalContact: true,
+    showQrOrderNumber: true,
+    paperCut: "manual",
+    lastConnectedPrinterName: "",
+  },
   receiptVisibility: {
     logo: true,
     cafeName: true,
@@ -81,7 +92,12 @@ export const loadData = (): PosData => {
           finalTotal: order.totals?.finalTotal ?? 0,
         },
       })),
-      settings: { ...defaultSettings, ...(parsed.settings ?? {}), receiptVisibility: { ...defaultSettings.receiptVisibility, ...(parsed.settings?.receiptVisibility ?? {}) } },
+      settings: {
+        ...defaultSettings,
+        ...(parsed.settings ?? {}),
+        printer: { ...defaultSettings.printer, ...(parsed.settings?.printer ?? {}) },
+        receiptVisibility: { ...defaultSettings.receiptVisibility, ...(parsed.settings?.receiptVisibility ?? {}) },
+      },
     };
   } catch {
     const seeded = afterFiveDefaults();
