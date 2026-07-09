@@ -20,7 +20,7 @@ function App() {
   const [selectedCategory, setSelectedCategory] = useState("all");
   const [menuSearch, setMenuSearch] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
-  const [menuQuantities, setMenuQuantities] = useState<Record<string, number>>({});
+  const [menuView, setMenuView] = useState<"grid" | "list">("grid");
   const searchRef = useRef<HTMLDivElement>(null);
   const [cart, setCart] = useState<CartItem[]>([]);
   const [globalDiscount, setGlobalDiscount] = useState<Discount>(emptyDiscount);
@@ -34,6 +34,7 @@ function App() {
   const [instagramTagNote, setInstagramTagNote] = useState("");
   const [editingOrderId, setEditingOrderId] = useState("");
   const [receiptOrder, setReceiptOrder] = useState<Order | null>(null);
+  const [sampleReceiptOrder, setSampleReceiptOrder] = useState<Order | null>(null);
   const [detailOrder, setDetailOrder] = useState<Order | null>(null);
   const [draftMessage, setDraftMessage] = useState("");
   const [recapStart, setRecapStart] = useState(todayInput());
@@ -118,8 +119,6 @@ function App() {
     }
     return next;
   });
-  const setMenuQuantity = (itemId: string, quantity: number) => setMenuQuantities((current) => ({ ...current, [itemId]: Math.max(1, quantity) }));
-  const menuQuantity = (itemId: string) => menuQuantities[itemId] ?? 1;
   const changeCartQuantity = (item: CartItem, quantity: number) => {
     if (quantity < 1) {
       if (confirm(`Hapus ${item.name} dari pesanan?`)) removeCart(item.id);
@@ -278,6 +277,41 @@ function App() {
 
   const exportBackup = () => downloadFile(`after-five-backup-${todayInput()}.json`, JSON.stringify(data, null, 2));
 
+  const makeSampleReceipt = (): Order => {
+    const items: CartItem[] = [
+      { id: uid(), menuItemId: "sample-black", name: "Black", categoryName: "Coffee", price: 20000, quantity: 1, discount: emptyDiscount, type: "drink" },
+      { id: uid(), menuItemId: "sample-matcha", name: "Matcha", categoryName: "Non Coffee", price: 35000, quantity: 1, discount: emptyDiscount, type: "drink" },
+    ];
+    const sampleTotals = calculateTotals(items, emptyDiscount, undefined, true, false);
+    return {
+      id: `sample-${uid()}`,
+      orderNumber: "TEST-PRINT",
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      customerName: "",
+      cashierName: "Test",
+      note: "Jika tulisan rapi dan tidak kepotong, printer setting sudah benar.",
+      items,
+      globalDiscount: emptyDiscount,
+      paymentMethod: "Cash",
+      payments: [{ id: uid(), method: "Cash", amount: sampleTotals.finalTotal, note: "Sample" }],
+      totalPaid: sampleTotals.finalTotal,
+      changeAmount: 0,
+      remainingAmount: 0,
+      softOpeningEnabled: true,
+      tagInstagramEnabled: false,
+      instagramTagNote: "",
+      status: "Paid",
+      totals: sampleTotals,
+    };
+  };
+
+  const openSampleReceipt = (print = false) => {
+    const sample = makeSampleReceipt();
+    setSampleReceiptOrder(sample);
+    if (print) setTimeout(() => window.print(), 120);
+  };
+
   const importBackup = async (file?: File) => {
     if (!file) return;
     try {
@@ -394,18 +428,20 @@ function App() {
                     </div>
                   )}
                 </div>
-                <div className="menu-grid">
+                <div className="view-toggle">
+                  <button className={menuView === "grid" ? "active" : ""} onClick={() => setMenuView("grid")}>Grid</button>
+                  <button className={menuView === "list" ? "active" : ""} onClick={() => setMenuView("list")}>Compact List</button>
+                </div>
+                <div className={menuView === "grid" ? "menu-grid compact-grid" : "menu-list"}>
                   {visibleItems.map((item) => (
-                    <div key={item.id} className={`menu-card ${categoryName(item.categoryId, item.categoryName).toLowerCase().replace(/\s+/g, "-")}`}>
+                    <div key={item.id} className={`menu-card ${menuView === "list" ? "list-card" : ""} ${categoryName(item.categoryId, item.categoryName).toLowerCase().replace(/\s+/g, "-")}`}>
                       <div className="menu-card-top">
                         <span className="category-pill">{categoryName(item.categoryId, item.categoryName)}</span>
-                        <span className="type-pill">{item.type === "drink" ? "Drink" : "Food"}</span>
                       </div>
                       <strong>{item.name}</strong>
-                      <b>{rupiah(item.price)}</b>
+                      <b className="menu-price">{rupiah(item.price)}</b>
                       <div className="menu-card-actions">
-                        <QuantityStepper value={menuQuantity(item.id)} onChange={(quantity) => setMenuQuantity(item.id, quantity)} />
-                        <button className="primary add-menu" onClick={() => addToCart(item, menuQuantity(item.id))}>Tambah</button>
+                        <button className="primary add-menu" onClick={() => addToCart(item)}>Tambah</button>
                       </div>
                     </div>
                   ))}
@@ -546,6 +582,8 @@ function App() {
                   alert(error instanceof Error ? error.message : "Printer belum bisa connect via browser. Gunakan Browser Print 80mm.");
                 }
               }}
+              onTestPrint={() => openSampleReceipt(true)}
+              onOpenSample={() => openSampleReceipt(false)}
             />
           )}
         </main>
@@ -557,6 +595,15 @@ function App() {
           settings={data.settings}
           onClose={() => setReceiptOrder(null)}
           onSwitchBrowserPrint={() => setData({ ...data, settings: { ...data.settings, printer: { ...data.settings.printer, profile: "browser", receiptWidth: "80mm" } } })}
+        />
+      )}
+      {sampleReceiptOrder && (
+        <ReceiptModal
+          order={sampleReceiptOrder}
+          settings={data.settings}
+          onClose={() => setSampleReceiptOrder(null)}
+          onSwitchBrowserPrint={() => setData({ ...data, settings: { ...data.settings, printer: { ...data.settings.printer, profile: "browser", receiptWidth: "80mm" } } })}
+          sampleLabel={`Printer width: ${data.settings.printer.receiptWidth}`}
         />
       )}
       {detailOrder && <DetailModal order={detailOrder} onClose={() => setDetailOrder(null)} onPrint={() => setReceiptOrder(detailOrder)} />}
@@ -642,7 +689,7 @@ function OrderTable({ title, orders, onView, onPrint, onEdit, onPaid, onCancel }
   );
 }
 
-function ReceiptModal({ order, settings, onClose, onSwitchBrowserPrint }: { order: Order; settings: PosData["settings"]; onClose: () => void; onSwitchBrowserPrint: () => void }) {
+function ReceiptModal({ order, settings, onClose, onSwitchBrowserPrint, sampleLabel }: { order: Order; settings: PosData["settings"]; onClose: () => void; onSwitchBrowserPrint: () => void; sampleLabel?: string }) {
   const [directMessage, setDirectMessage] = useState("");
   const printLabel = order.status === "Paid" ? "Print Receipt" : "Print Bill";
   return (
@@ -668,13 +715,13 @@ function ReceiptModal({ order, settings, onClose, onSwitchBrowserPrint }: { orde
             <button onClick={onSwitchBrowserPrint}>Switch to Browser Print</button>
           </div>
         )}
-        <ThermalReceipt order={order} settings={settings} />
+        <ThermalReceipt order={order} settings={settings} sampleLabel={sampleLabel} />
       </div>
     </div>
   );
 }
 
-function ThermalReceipt({ order, settings }: { order: Order; settings: PosData["settings"] }) {
+function ThermalReceipt({ order, settings, sampleLabel }: { order: Order; settings: PosData["settings"]; sampleLabel?: string }) {
   const show = settings.receiptVisibility;
   const printer = settings.printer;
   const statusText = order.status === "Paid" ? "PAID" : order.status === "Partial" ? "PARTIAL" : order.status === "Hold" || order.status === "Draft" ? "BELUM LUNAS" : "BELUM LUNAS";
@@ -683,6 +730,8 @@ function ThermalReceipt({ order, settings }: { order: Order; settings: PosData["
       <div className={`receipt thermal-receipt ${printer.density}`}>
         {show.logo && printer.showThermalLogo && settings.logoDataUrl && <img className="receipt-logo" src={settings.logoDataUrl} alt="Logo" />}
         {show.cafeName && <h2>{settings.cafeName || "AFTER FIVE"}</h2>}
+        {order.orderNumber === "TEST-PRINT" && <p className="receipt-test-title">TEST PRINT</p>}
+        {sampleLabel && <p>{sampleLabel}</p>}
         {printer.showThermalContact && show.instagram && settings.instagram && <p>Instagram: {settings.instagram}</p>}
         {printer.showThermalContact && show.contact && settings.contact && <p>WA/Kontak: {settings.contact}</p>}
         {show.address && settings.address && <p>{settings.address}</p>}
@@ -866,7 +915,7 @@ function MenuPage({ categories, items, setCategories, setItems, onRestoreDefault
   );
 }
 
-function SettingsPage({ data, setData, logoInput, importInput, onLogo, onExport, onImport, onClear, onSync, onPull, onConnectPrinter }: { data: PosData; setData: (data: PosData) => void; logoInput: React.RefObject<HTMLInputElement | null>; importInput: React.RefObject<HTMLInputElement | null>; onLogo: (file?: File) => void; onExport: () => void; onImport: (file?: File) => void; onClear: () => void; onSync: () => void; onPull: () => void; onConnectPrinter: () => void }) {
+function SettingsPage({ data, setData, logoInput, importInput, onLogo, onExport, onImport, onClear, onSync, onPull, onConnectPrinter, onTestPrint, onOpenSample }: { data: PosData; setData: (data: PosData) => void; logoInput: React.RefObject<HTMLInputElement | null>; importInput: React.RefObject<HTMLInputElement | null>; onLogo: (file?: File) => void; onExport: () => void; onImport: (file?: File) => void; onClear: () => void; onSync: () => void; onPull: () => void; onConnectPrinter: () => void; onTestPrint: () => void; onOpenSample: () => void }) {
   const settings = data.settings;
   const patch = (next: Partial<typeof settings>) => setData({ ...data, settings: { ...settings, ...next } });
   const patchPrinter = (next: Partial<typeof settings.printer>) => patch({ printer: { ...settings.printer, ...next } });
@@ -935,9 +984,12 @@ function SettingsPage({ data, setData, logoInput, importInput, onLogo, onExport,
           <Stat label="Last printer" value={settings.printer.lastConnectedPrinterName || "-"} />
         </div>
         <div className="actions">
+          <button className="primary" onClick={onTestPrint}><Printer size={16} /> Test Print</button>
+          <button onClick={onOpenSample}>Open Sample Receipt Preview</button>
           <button onClick={() => patchPrinter({ profile: "browser", receiptWidth: "80mm" })}>Switch to Browser Print</button>
           <button className="experimental-print" disabled={!isDirectThermalSupported()} onClick={onConnectPrinter}>Coba Direct Bluetooth (Experimental)</button>
         </div>
+        <p className="help-text">Untuk iWare Q280 dari HP, gunakan Browser Print 80mm terlebih dahulu. Pair printer dari Bluetooth Settings HP, lalu tekan Test Print dan pilih printer thermal di print dialog.</p>
         <p className="help-text warning-text">Mode direct Bluetooth masih experimental. Banyak printer thermal Bluetooth seperti iWare Q280 memakai Bluetooth Classic/SPP sehingga mungkin tidak bisa connect langsung dari browser. Jika pairing bolak-balik atau gagal, gunakan Browser Print.</p>
         <p className="help-text">Untuk HP Android: pair iWare Q280 dari Bluetooth Settings HP terlebih dahulu. Lalu gunakan Print Bill/Print Receipt dan pilih printer di print dialog Android. Jika printer tidak muncul, install/aktifkan print service/driver thermal printer yang mendukung iWare Q280.</p>
         <p className="help-text">Jika Chrome menampilkan URL/tanggal di struk, matikan headers/footers pada dialog print.</p>
