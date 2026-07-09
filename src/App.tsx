@@ -1,14 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { CalendarDays, Download, FileText, History, Printer, Receipt, Save, Settings, ShoppingCart, Tags, Trash2, Upload } from "lucide-react";
+import { CalendarDays, CreditCard, Download, FileText, History, Printer, Receipt, Save, Settings, ShoppingCart, Tags, Trash2, Upload } from "lucide-react";
 import { blankData, clearStoredData, loadData, saveData } from "./storage";
-import type { CartItem, Discount, MenuCategory, MenuItem, Order, PaymentMethod, PaymentStatus, PosData, Promo, ReceiptSize } from "./types";
-import { calculateTotals, downloadFile, formatDateLong, isPromoActive, makeOrderNumber, parseNumber, readFileDataUrl, readFileText, receiptClass, rupiah, todayInput, uid } from "./utils";
+import type { CartItem, Discount, MenuCategory, MenuItem, Order, PaymentMethod, PaymentRow, PaymentStatus, PosData, Promo, ReceiptSize } from "./types";
+import { afterFiveDefaults, calculateTotals, downloadFile, formatDateLong, isPromoActive, makeOrderNumber, makePreviewNumber, parseNumber, readFileDataUrl, readFileText, receiptClass, rupiah, todayInput, uid } from "./utils";
+import { isSupabaseConfigured, supabasePublishableKey, supabaseUrl } from "./lib/supabaseClient";
+import { pullSupabaseToLocal, pushLocalToSupabase } from "./lib/storageAdapter";
 
 type Page = "pos" | "holds" | "recap" | "history" | "promos" | "menu" | "settings";
 
 const emptyDiscount: Discount = { type: "nominal", amount: 0 };
 const paymentMethods: PaymentMethod[] = ["Cash", "QRIS", "Debit", "Transfer", "E-wallet", "Other"];
 const receiptSizes: ReceiptSize[] = ["58mm", "80mm", "A5", "A4"];
+const emptyPayment = (method: PaymentMethod = "Cash", amount = 0): PaymentRow => ({ id: uid(), method, amount, note: "" });
 
 function App() {
   const [data, setData] = useState<PosData>(() => loadData());
@@ -20,7 +23,10 @@ function App() {
   const [customerName, setCustomerName] = useState("");
   const [cashierName, setCashierName] = useState("");
   const [note, setNote] = useState("");
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("Cash");
+  const [payments, setPayments] = useState<PaymentRow[]>([emptyPayment()]);
+  const [softOpeningEnabled, setSoftOpeningEnabled] = useState(true);
+  const [tagInstagramEnabled, setTagInstagramEnabled] = useState(false);
+  const [instagramTagNote, setInstagramTagNote] = useState("");
   const [editingOrderId, setEditingOrderId] = useState("");
   const [receiptOrder, setReceiptOrder] = useState<Order | null>(null);
   const [detailOrder, setDetailOrder] = useState<Order | null>(null);
@@ -33,10 +39,14 @@ function App() {
   useEffect(() => saveData(data), [data]);
 
   const activePromo = useMemo(() => data.promos.find((promo) => promo.id === promoId && isPromoActive(promo)), [data.promos, promoId]);
-  const totals = useMemo(() => calculateTotals(cart, globalDiscount, activePromo), [cart, globalDiscount, activePromo]);
+  const totals = useMemo(() => calculateTotals(cart, globalDiscount, activePromo, softOpeningEnabled, tagInstagramEnabled), [cart, globalDiscount, activePromo, softOpeningEnabled, tagInstagramEnabled]);
+  const totalPaid = payments.reduce((sum, payment) => sum + payment.amount, 0);
+  const remainingAmount = Math.max(0, totals.finalTotal - totalPaid);
+  const changeAmount = Math.max(0, totalPaid - totals.finalTotal);
+  const primaryPaymentMethod = payments[0]?.method || "Cash";
   const activeCategories = data.categories.filter((category) => category.active);
   const visibleItems = data.menuItems.filter((item) => item.active && (selectedCategory === "all" || item.categoryId === selectedCategory));
-  const heldOrders = data.orders.filter((order) => order.status === "Hold");
+  const heldOrders = data.orders.filter((order) => order.status === "Hold" || order.status === "Partial");
 
   const updateData = (next: Partial<PosData>) => setData((current) => ({ ...current, ...next }));
 
@@ -47,7 +57,10 @@ function App() {
     setCustomerName("");
     setCashierName("");
     setNote("");
-    setPaymentMethod("Cash");
+    setPayments([emptyPayment()]);
+    setSoftOpeningEnabled(true);
+    setTagInstagramEnabled(false);
+    setInstagramTagNote("");
     setEditingOrderId("");
   };
 
@@ -57,27 +70,28 @@ function App() {
     setCart((current) => {
       const existing = current.find((row) => row.menuItemId === item.id);
       if (existing) return current.map((row) => (row.menuItemId === item.id ? { ...row, quantity: row.quantity + 1 } : row));
-      return [...current, { id: uid(), menuItemId: item.id, name: item.name, categoryName: categoryName(item.categoryId), price: item.price, quantity: 1, discount: emptyDiscount }];
+      return [...current, { id: uid(), menuItemId: item.id, name: item.name, categoryName: categoryName(item.categoryId), price: item.price, quantity: 1, discount: emptyDiscount, type: item.type }];
     });
   };
 
   const patchCart = (id: string, patch: Partial<CartItem>) => setCart((current) => current.map((item) => (item.id === id ? { ...item, ...patch } : item)));
   const removeCart = (id: string) => setCart((current) => current.filter((item) => item.id !== id));
 
-  const buildOrder = (status: PaymentStatus): Order | null => {
+  const buildOrder = (status: PaymentStatus, preview = false): Order | null => {
     if (cart.length === 0) {
       alert("Tambahkan item terlebih dahulu.");
       return null;
     }
-    if (status === "Hold" && !customerName.trim()) {
-      alert("Nama customer / nama pesanan wajib diisi untuk Hold.");
+    if ((status === "Hold" || status === "Partial") && !customerName.trim()) {
+      alert("Nama customer / nama pesanan wajib diisi untuk Hold / Partial.");
       return null;
     }
     const now = new Date().toISOString();
     const existing = data.orders.find((order) => order.id === editingOrderId);
+    const orderPayments = payments.filter((payment) => payment.amount > 0 || payment.note.trim());
     return {
-      id: existing?.id || uid(),
-      orderNumber: existing?.orderNumber || makeOrderNumber(data.orders),
+      id: preview ? `preview-${uid()}` : existing?.id || uid(),
+      orderNumber: existing?.orderNumber || (preview ? makePreviewNumber() : makeOrderNumber(data.orders)),
       createdAt: existing?.createdAt || now,
       updatedAt: now,
       customerName: customerName.trim(),
@@ -87,20 +101,42 @@ function App() {
       globalDiscount,
       promoId: activePromo?.id,
       promoSnapshot: activePromo,
-      paymentMethod,
+      paymentMethod: primaryPaymentMethod,
+      payments: orderPayments,
+      totalPaid,
+      changeAmount,
+      remainingAmount,
+      softOpeningEnabled,
+      tagInstagramEnabled,
+      instagramTagNote: instagramTagNote.trim(),
       status,
       totals,
     };
   };
 
-  const saveOrder = (status: PaymentStatus) => {
+  const resolvePaymentStatus = (): PaymentStatus => {
+    if (totalPaid >= totals.finalTotal && totals.finalTotal > 0) return "Paid";
+    if (totalPaid > 0) return "Partial";
+    return "Hold";
+  };
+
+  const saveOrder = (requestedStatus: PaymentStatus) => {
+    const status = requestedStatus === "Paid" ? resolvePaymentStatus() : requestedStatus;
     const order = buildOrder(status);
     if (!order) return;
     const orders = data.orders.some((row) => row.id === order.id) ? data.orders.map((row) => (row.id === order.id ? order : row)) : [order, ...data.orders];
     updateData({ orders });
     resetSale();
     if (status === "Paid" && data.settings.autoOpenReceipt) setReceiptOrder(order);
-    if (status === "Hold") setPage("holds");
+    if (status === "Hold" || status === "Partial") setPage("holds");
+  };
+
+  const viewBill = (print = false) => {
+    const status: PaymentStatus = totalPaid >= totals.finalTotal && totals.finalTotal > 0 ? "Paid" : totalPaid > 0 ? "Partial" : editingOrderId ? "Hold" : "Unpaid";
+    const order = buildOrder(status, true);
+    if (!order) return;
+    setReceiptOrder(order);
+    if (print) setTimeout(() => window.print(), 120);
   };
 
   const reopenOrder = (order: Order) => {
@@ -110,7 +146,10 @@ function App() {
     setCustomerName(order.customerName);
     setCashierName(order.cashierName);
     setNote(order.note);
-    setPaymentMethod(order.paymentMethod);
+    setPayments(order.payments?.length ? order.payments : [emptyPayment(order.paymentMethod, order.totalPaid || 0)]);
+    setSoftOpeningEnabled(order.softOpeningEnabled);
+    setTagInstagramEnabled(order.tagInstagramEnabled);
+    setInstagramTagNote(order.instagramTagNote);
     setEditingOrderId(order.id);
     setPage("pos");
   };
@@ -121,7 +160,7 @@ function App() {
   };
 
   const markPaid = (order: Order) => {
-    const paid = { ...order, status: "Paid" as const, updatedAt: new Date().toISOString() };
+    const paid = { ...order, status: "Paid" as const, totalPaid: order.totals.finalTotal, remainingAmount: 0, changeAmount: 0, updatedAt: new Date().toISOString() };
     updateData({ orders: data.orders.map((row) => (row.id === order.id ? paid : row)) });
     setReceiptOrder(paid);
   };
@@ -148,17 +187,22 @@ function App() {
     resetSale();
   };
 
-  const loadSampleData = () => {
-    if (!confirm("Muat data contoh? Data yang ada akan tetap disimpan.")) return;
-    const drinks = { id: uid(), name: "Drinks", active: true };
-    const food = { id: uid(), name: "Food", active: true };
+  const restoreDefaultMenu = () => {
+    if (!confirm("Restore After Five Default Menu? Item yang sudah ada tidak akan diduplikasi.")) return;
+    const defaults = afterFiveDefaults();
+    const existingCategories = new Set(data.categories.map((category) => category.name.toLowerCase()));
+    const categoriesToAdd = defaults.categories.filter((category) => !existingCategories.has(category.name.toLowerCase()));
+    const mergedCategories = [...data.categories, ...categoriesToAdd];
+    const categoryByName = (name: string) => mergedCategories.find((category) => category.name.toLowerCase() === name.toLowerCase())!;
+    const existingItems = new Set(data.menuItems.map((item) => item.name.toLowerCase()));
+    const itemsToAdd = defaults.menuItems
+      .filter((item) => !existingItems.has(item.name.toLowerCase()))
+      .map((item) => ({ ...item, categoryId: defaults.menuItems.indexOf(item) > 10 ? categoryByName("Non Coffee").id : categoryByName("Coffee").id }));
+    const existingPromos = new Set(data.promos.map((promo) => promo.code.toLowerCase()));
     updateData({
-      categories: [...data.categories, drinks, food],
-      menuItems: [
-        ...data.menuItems,
-        { id: uid(), name: "Americano", categoryId: drinks.id, price: 25000, type: "drink", active: true },
-        { id: uid(), name: "Croissant", categoryId: food.id, price: 28000, type: "food", active: true },
-      ],
+      categories: mergedCategories,
+      menuItems: [...data.menuItems, ...itemsToAdd],
+      promos: [...data.promos, ...defaults.promos.filter((promo) => !existingPromos.has(promo.code.toLowerCase()))],
     });
   };
 
@@ -175,7 +219,7 @@ function App() {
     return (
       dateInRange(order.createdAt, historyFilters.start, historyFilters.end) &&
       (historyFilters.status === "all" || order.status === historyFilters.status) &&
-      (historyFilters.method === "all" || order.paymentMethod === historyFilters.method) &&
+      (historyFilters.method === "all" || order.paymentMethod === historyFilters.method || order.payments?.some((payment) => payment.method === historyFilters.method)) &&
       (!search || order.orderNumber.toLowerCase().includes(search) || order.customerName.toLowerCase().includes(search))
     );
   });
@@ -209,7 +253,7 @@ function App() {
                 <div className="panel-head">
                   <div>
                     <h1>Dashboard POS</h1>
-                    <p>Menu mulai kosong. Tambahkan menu di Pengaturan &gt; Menu.</p>
+                    <p>After Five menu siap dipakai. Tambahkan menu lain di Pengaturan &gt; Menu.</p>
                   </div>
                   {editingOrderId && <button className="ghost" onClick={resetSale}>Batalkan Edit</button>}
                 </div>
@@ -254,14 +298,39 @@ function App() {
                 <div className="form-grid">
                   <label>Nama Customer / Pesanan<input value={customerName} onChange={(event) => setCustomerName(event.target.value)} placeholder="Wajib untuk Hold" /></label>
                   <label>Kasir<input value={cashierName} onChange={(event) => setCashierName(event.target.value)} placeholder="Opsional" /></label>
-                  <label>Metode Pembayaran<select value={paymentMethod} onChange={(event) => setPaymentMethod(event.target.value as PaymentMethod)}>{paymentMethods.map((method) => <option key={method}>{method}</option>)}</select></label>
-                  <label>Promo Tambahan<select value={promoId} onChange={(event) => setPromoId(event.target.value)}><option value="">Tanpa promo</option>{data.promos.filter((promo) => isPromoActive(promo)).map((promo) => <option key={promo.id} value={promo.id}>{promo.name} ({promo.code})</option>)}</select></label>
+                  <label>Promo Tambahan<select value={promoId} onChange={(event) => setPromoId(event.target.value)}><option value="">Tanpa promo</option>{data.promos.filter((promo) => isPromoActive(promo) && promo.appliesTo !== "drink" && promo.appliesTo !== "tag-instagram").map((promo) => <option key={promo.id} value={promo.id}>{promo.name} ({promo.code})</option>)}</select></label>
+                  <label className="check campaign"><input type="checkbox" checked={softOpeningEnabled} onChange={(event) => setSoftOpeningEnabled(event.target.checked)} /> Soft Opening 10% All Drinks</label>
+                  <label className="check campaign"><input type="checkbox" checked={tagInstagramEnabled} onChange={(event) => setTagInstagramEnabled(event.target.checked)} /> Customer tag Instagram + extra 5%</label>
+                  <label className="wide">Instagram username / proof note<input value={instagramTagNote} onChange={(event) => setInstagramTagNote(event.target.value)} placeholder="@username / bukti tag" /></label>
                   <label className="wide">Catatan<textarea value={note} onChange={(event) => setNote(event.target.value)} /></label>
                 </div>
                 <DiscountEditor value={globalDiscount} onChange={setGlobalDiscount} label="Diskon Global" />
                 <TotalsBox totals={totals} />
+                <div className="payment-box">
+                  <div className="quick-pay">
+                    <button onClick={() => setPayments([emptyPayment("Cash", totals.finalTotal)])}><CreditCard size={16} /> Full Cash</button>
+                    <button onClick={() => setPayments([emptyPayment("QRIS", totals.finalTotal)])}><CreditCard size={16} /> Full QRIS</button>
+                    <button onClick={() => setPayments([emptyPayment("Cash"), emptyPayment("QRIS")])}>Split Payment</button>
+                  </div>
+                  {payments.map((payment) => (
+                    <div className="payment-row" key={payment.id}>
+                      <select value={payment.method} onChange={(event) => setPayments((rows) => rows.map((row) => row.id === payment.id ? { ...row, method: event.target.value as PaymentMethod } : row))}>{paymentMethods.map((method) => <option key={method}>{method}</option>)}</select>
+                      <input inputMode="numeric" value={payment.amount || ""} placeholder="Nominal" onChange={(event) => setPayments((rows) => rows.map((row) => row.id === payment.id ? { ...row, amount: parseNumber(event.target.value) } : row))} />
+                      <input value={payment.note} placeholder="Ref/note" onChange={(event) => setPayments((rows) => rows.map((row) => row.id === payment.id ? { ...row, note: event.target.value } : row))} />
+                      <button className="icon danger" onClick={() => setPayments((rows) => rows.length > 1 ? rows.filter((row) => row.id !== payment.id) : [emptyPayment()])}><Trash2 size={16} /></button>
+                    </div>
+                  ))}
+                  <button onClick={() => setPayments((rows) => [...rows, emptyPayment("QRIS")])}>Tambah Pembayaran</button>
+                  <div className="payment-summary">
+                    <span>Total Dibayar <b>{rupiah(totalPaid)}</b></span>
+                    <span>Sisa Pembayaran <b>{rupiah(remainingAmount)}</b></span>
+                    <span>Kembalian <b>{rupiah(changeAmount)}</b></span>
+                  </div>
+                </div>
                 <div className="actions">
-                  <button className="secondary" onClick={() => saveOrder("Hold")}>Simpan / Hold</button>
+                  <button onClick={() => viewBill(false)}>View Bill</button>
+                  <button onClick={() => viewBill(true)}><Printer size={16} /> Print Bill</button>
+                  <button className="secondary" onClick={() => saveOrder("Hold")}>Hold Order</button>
                   <button className="primary" onClick={() => saveOrder("Paid")}>Bayar & Simpan</button>
                 </div>
               </div>
@@ -275,7 +344,7 @@ function App() {
               <div className="filters">
                 <input type="date" value={historyFilters.start} onChange={(event) => setHistoryFilters({ ...historyFilters, start: event.target.value })} />
                 <input type="date" value={historyFilters.end} onChange={(event) => setHistoryFilters({ ...historyFilters, end: event.target.value })} />
-                <select value={historyFilters.status} onChange={(event) => setHistoryFilters({ ...historyFilters, status: event.target.value })}><option value="all">Semua Status</option><option>Paid</option><option>Hold</option><option>Cancelled</option></select>
+                <select value={historyFilters.status} onChange={(event) => setHistoryFilters({ ...historyFilters, status: event.target.value })}><option value="all">Semua Status</option><option>Paid</option><option>Hold</option><option>Partial</option><option>Cancelled</option></select>
                 <select value={historyFilters.method} onChange={(event) => setHistoryFilters({ ...historyFilters, method: event.target.value })}><option value="all">Semua Metode</option>{paymentMethods.map((method) => <option key={method}>{method}</option>)}</select>
                 <input placeholder="Cari order/customer" value={historyFilters.search} onChange={(event) => setHistoryFilters({ ...historyFilters, search: event.target.value })} />
               </div>
@@ -285,7 +354,7 @@ function App() {
 
           {page === "recap" && <RecapPage orders={recapOrders} start={recapStart} end={recapEnd} setStart={setRecapStart} setEnd={setRecapEnd} />}
           {page === "promos" && <PromoPage promos={data.promos} setPromos={(promos) => updateData({ promos })} />}
-          {page === "menu" && <MenuPage categories={data.categories} items={data.menuItems} setCategories={(categories) => updateData({ categories })} setItems={(menuItems) => updateData({ menuItems })} />}
+          {page === "menu" && <MenuPage categories={data.categories} items={data.menuItems} setCategories={(categories) => updateData({ categories })} setItems={(menuItems) => updateData({ menuItems })} onRestoreDefaults={restoreDefaultMenu} />}
           {page === "settings" && (
             <SettingsPage
               data={data}
@@ -296,7 +365,22 @@ function App() {
               onExport={exportBackup}
               onImport={importBackup}
               onClear={clearAll}
-              onSample={loadSampleData}
+              onSync={async () => {
+                try {
+                  await pushLocalToSupabase(data);
+                  alert("Local data synced to Supabase.");
+                } catch (error) {
+                  alert(error instanceof Error ? error.message : "Sync failed.");
+                }
+              }}
+              onPull={async () => {
+                try {
+                  setData(await pullSupabaseToLocal());
+                  alert("Supabase data pulled to local browser.");
+                } catch (error) {
+                  alert(error instanceof Error ? error.message : "Pull failed.");
+                }
+              }}
             />
           )}
         </main>
@@ -334,8 +418,10 @@ function TotalsBox({ totals }: { totals: ReturnType<typeof calculateTotals> }) {
     <div className="totals">
       <span>Subtotal <b>{rupiah(totals.subtotal)}</b></span>
       <span>Diskon Item <b>-{rupiah(totals.itemDiscount)}</b></span>
+      <span>Promo Soft Opening 10% <b>-{rupiah(totals.softOpeningDiscount)}</b></span>
       <span>Diskon Global <b>-{rupiah(totals.globalDiscount)}</b></span>
       <span>Promo Tambahan <b>-{rupiah(totals.promoDiscount)}</b></span>
+      <span>Extra Tag Instagram 5% <b>-{rupiah(totals.tagInstagramDiscount)}</b></span>
       <strong>Total Akhir <b>{rupiah(totals.finalTotal)}</b></strong>
     </div>
   );
@@ -355,13 +441,13 @@ function OrderTable({ title, orders, onView, onPrint, onEdit, onPaid, onCancel }
                 <td>{new Date(order.createdAt).toLocaleString("id-ID")}</td>
                 <td>{order.customerName || "-"}</td>
                 <td><span className={`badge ${order.status.toLowerCase()}`}>{order.status}</span></td>
-                <td>{order.paymentMethod}</td>
+                <td>{order.payments?.length ? order.payments.map((payment) => payment.method).join(" + ") : order.paymentMethod}</td>
                 <td>{rupiah(order.totals.finalTotal)}</td>
                 <td className="row-actions">
                   <button onClick={() => onView(order)}>Detail</button>
                   <button onClick={() => onPrint(order)}>View Receipt</button>
-                  {order.status === "Hold" && <button onClick={() => onEdit(order)}>Edit</button>}
-                  {order.status === "Hold" && <button onClick={() => onPaid(order)}>Mark Paid</button>}
+                  {(order.status === "Hold" || order.status === "Partial") && <button onClick={() => onEdit(order)}>Edit</button>}
+                  {(order.status === "Hold" || order.status === "Partial") && <button onClick={() => onPaid(order)}>Mark Paid</button>}
                   {order.status !== "Cancelled" && <button className="danger-text" onClick={() => onCancel(order)}>Cancel</button>}
                 </td>
               </tr>
@@ -400,10 +486,11 @@ function PrintableReceipt({ order, settings }: { order: Order; settings: PosData
         {show.address && settings.address && <p>{settings.address}</p>}
         <hr />
         <p>No: {order.orderNumber}</p>
+        <p className={`receipt-status ${order.status.toLowerCase()}`}>{order.status === "Paid" ? "PAID" : "BELUM LUNAS / UNPAID BILL"}</p>
         <p>{new Date(order.createdAt).toLocaleString("id-ID")}</p>
         {order.customerName && <p>Pesanan: {order.customerName}</p>}
         {show.cashier && order.cashierName && <p>Kasir: {order.cashierName}</p>}
-        {show.paymentMethod && <p>Bayar: {order.paymentMethod}</p>}
+        {show.paymentMethod && <p>Status: {order.status}</p>}
         <hr />
         {order.items.map((item) => (
           <div className="receipt-line" key={item.id}>
@@ -414,9 +501,22 @@ function PrintableReceipt({ order, settings }: { order: Order; settings: PosData
         <hr />
         <div className="receipt-line"><span>Subtotal</span><b>{rupiah(order.totals.subtotal)}</b></div>
         {show.discounts && <div className="receipt-line"><span>Diskon Item</span><b>-{rupiah(order.totals.itemDiscount)}</b></div>}
+        {show.discounts && <div className="receipt-line"><span>Soft Opening 10%</span><b>-{rupiah(order.totals.softOpeningDiscount)}</b></div>}
         {show.discounts && <div className="receipt-line"><span>Diskon Global</span><b>-{rupiah(order.totals.globalDiscount)}</b></div>}
         {show.discounts && <div className="receipt-line"><span>Promo Tambahan</span><b>-{rupiah(order.totals.promoDiscount)}</b></div>}
+        {show.discounts && <div className="receipt-line"><span>Extra Tag Instagram 5%</span><b>-{rupiah(order.totals.tagInstagramDiscount)}</b></div>}
         <div className="receipt-total"><span>Total</span><b>{rupiah(order.totals.finalTotal)}</b></div>
+        {order.instagramTagNote && <p>IG proof: {order.instagramTagNote}</p>}
+        {!!order.payments?.length && (
+          <>
+            <hr />
+            <p>Payment</p>
+            {order.payments.map((payment) => <div className="receipt-line" key={payment.id}><span>{payment.method}{payment.note ? ` - ${payment.note}` : ""}</span><b>{rupiah(payment.amount)}</b></div>)}
+            <div className="receipt-line"><span>Total Dibayar</span><b>{rupiah(order.totalPaid)}</b></div>
+            <div className="receipt-line"><span>Sisa</span><b>{rupiah(order.remainingAmount)}</b></div>
+            <div className="receipt-line"><span>Kembalian</span><b>{rupiah(order.changeAmount)}</b></div>
+          </>
+        )}
         {order.note && <p>Catatan: {order.note}</p>}
         {show.footerNote && settings.footerNote && <p className="thanks">{settings.footerNote}</p>}
       </div>
@@ -442,11 +542,13 @@ function RecapPage({ orders, start, end, setStart, setEnd }: { orders: Order[]; 
   const totals = paid.reduce((acc, order) => ({
     gross: acc.gross + order.totals.subtotal,
     item: acc.item + order.totals.itemDiscount,
+    soft: acc.soft + order.totals.softOpeningDiscount,
     global: acc.global + order.totals.globalDiscount,
     promo: acc.promo + order.totals.promoDiscount,
+    tag: acc.tag + order.totals.tagInstagramDiscount,
     net: acc.net + order.totals.finalTotal,
-  }), { gross: 0, item: 0, global: 0, promo: 0, net: 0 });
-  const byPayment = paymentMethods.map((method) => ({ method, total: paid.filter((order) => order.paymentMethod === method).reduce((sum, order) => sum + order.totals.finalTotal, 0) })).filter((row) => row.total > 0);
+  }), { gross: 0, item: 0, soft: 0, global: 0, promo: 0, tag: 0, net: 0 });
+  const byPayment = paymentMethods.map((method) => ({ method, total: paid.reduce((sum, order) => sum + (order.payments?.filter((payment) => payment.method === method).reduce((paidSum, payment) => paidSum + payment.amount, 0) ?? (order.paymentMethod === method ? order.totals.finalTotal : 0)), 0) })).filter((row) => row.total > 0);
   const topItems = Object.values(paid.flatMap((order) => order.items).reduce<Record<string, { name: string; qty: number; total: number }>>((acc, item) => {
     acc[item.name] = acc[item.name] || { name: item.name, qty: 0, total: 0 };
     acc[item.name].qty += item.quantity;
@@ -467,12 +569,14 @@ function RecapPage({ orders, start, end, setStart, setEnd }: { orders: Order[]; 
         <div className="stat-grid">
           <Stat label="Total Orders" value={orders.length} />
           <Stat label="Paid Orders" value={paid.length} />
-          <Stat label="Unpaid/Hold" value={orders.filter((order) => order.status === "Hold").length} />
+          <Stat label="Unpaid/Hold" value={orders.filter((order) => order.status === "Hold" || order.status === "Partial").length} />
           <Stat label="Cancelled" value={orders.filter((order) => order.status === "Cancelled").length} />
           <Stat label="Gross Sales" value={rupiah(totals.gross)} />
           <Stat label="Diskon Item" value={rupiah(totals.item)} />
+          <Stat label="Soft Opening" value={rupiah(totals.soft)} />
           <Stat label="Diskon Global" value={rupiah(totals.global)} />
           <Stat label="Promo Tambahan" value={rupiah(totals.promo)} />
+          <Stat label="Tag Instagram" value={rupiah(totals.tag)} />
           <Stat label="Net Sales" value={rupiah(totals.net)} />
         </div>
         <div className="split">
@@ -513,7 +617,7 @@ function PromoPage({ promos, setPromos }: { promos: Promo[]; setPromos: (promos:
   );
 }
 
-function MenuPage({ categories, items, setCategories, setItems }: { categories: MenuCategory[]; items: MenuItem[]; setCategories: (categories: MenuCategory[]) => void; setItems: (items: MenuItem[]) => void }) {
+function MenuPage({ categories, items, setCategories, setItems, onRestoreDefaults }: { categories: MenuCategory[]; items: MenuItem[]; setCategories: (categories: MenuCategory[]) => void; setItems: (items: MenuItem[]) => void; onRestoreDefaults: () => void }) {
   const [catName, setCatName] = useState("");
   const [draft, setDraft] = useState<MenuItem>({ id: "", name: "", categoryId: "", price: 0, type: "drink", active: true });
   const saveCategory = () => {
@@ -529,7 +633,7 @@ function MenuPage({ categories, items, setCategories, setItems }: { categories: 
   };
   return (
     <section className="panel">
-      <div className="panel-head"><h1>Settings &gt; Menu</h1></div>
+      <div className="panel-head"><h1>Settings &gt; Menu</h1><button className="secondary" onClick={onRestoreDefaults}>Restore After Five Default Menu</button></div>
       <div className="split">
         <div>
           <h3>Kategori Menu</h3>
@@ -556,7 +660,7 @@ function MenuPage({ categories, items, setCategories, setItems }: { categories: 
   );
 }
 
-function SettingsPage({ data, setData, logoInput, importInput, onLogo, onExport, onImport, onClear, onSample }: { data: PosData; setData: (data: PosData) => void; logoInput: React.RefObject<HTMLInputElement | null>; importInput: React.RefObject<HTMLInputElement | null>; onLogo: (file?: File) => void; onExport: () => void; onImport: (file?: File) => void; onClear: () => void; onSample: () => void }) {
+function SettingsPage({ data, setData, logoInput, importInput, onLogo, onExport, onImport, onClear, onSync, onPull }: { data: PosData; setData: (data: PosData) => void; logoInput: React.RefObject<HTMLInputElement | null>; importInput: React.RefObject<HTMLInputElement | null>; onLogo: (file?: File) => void; onExport: () => void; onImport: (file?: File) => void; onClear: () => void; onSync: () => void; onPull: () => void }) {
   const settings = data.settings;
   const patch = (next: Partial<typeof settings>) => setData({ ...data, settings: { ...settings, ...next } });
   const patchVisible = (key: keyof typeof settings.receiptVisibility, value: boolean) => patch({ receiptVisibility: { ...settings.receiptVisibility, [key]: value } });
@@ -584,9 +688,22 @@ function SettingsPage({ data, setData, logoInput, importInput, onLogo, onExport,
             <button onClick={onExport}><Download size={16} /> Export Backup JSON</button>
             <input ref={importInput} hidden type="file" accept="application/json" onChange={(event) => onImport(event.target.files?.[0])} />
             <button onClick={() => importInput.current?.click()}><Upload size={16} /> Import Backup JSON</button>
-            <button onClick={onSample}>Load Sample Data</button>
             <button className="danger" onClick={onClear}>Clear All Data</button>
           </div>
+        </div>
+      </div>
+      <div className="data-panel">
+        <h2>Settings &gt; Data</h2>
+        <div className="stat-grid">
+          <Stat label="Storage mode" value={isSupabaseConfigured ? "Supabase connected" : "Local only"} />
+          <Stat label="Supabase URL exists" value={supabaseUrl ? "Yes" : "No"} />
+          <Stat label="Supabase key exists" value={supabasePublishableKey ? "Yes" : "No"} />
+        </div>
+        <div className="actions">
+          <button disabled={!isSupabaseConfigured} onClick={onSync}>Sync local to Supabase</button>
+          <button disabled={!isSupabaseConfigured} onClick={onPull}>Pull Supabase to local</button>
+          <button onClick={onExport}><Download size={16} /> Export backup JSON</button>
+          <button onClick={() => importInput.current?.click()}><Upload size={16} /> Import backup JSON</button>
         </div>
       </div>
     </section>

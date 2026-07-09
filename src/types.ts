@@ -1,6 +1,6 @@
 export type DiscountType = "percentage" | "nominal";
 export type PaymentMethod = "Cash" | "QRIS" | "Debit" | "Transfer" | "E-wallet" | "Other";
-export type PaymentStatus = "Paid" | "Hold" | "Cancelled";
+export type PaymentStatus = "Paid" | "Hold" | "Partial" | "Cancelled" | "Unpaid";
 export type ReceiptSize = "58mm" | "80mm" | "A5" | "A4";
 export type MenuItemType = "food" | "drink";
 
@@ -8,6 +8,8 @@ export interface MenuCategory {
   id: string;
   name: string;
   active: boolean;
+  type?: MenuItemType;
+  sortOrder?: number;
 }
 
 export interface MenuItem {
@@ -17,6 +19,7 @@ export interface MenuItem {
   price: number;
   type: MenuItemType;
   active: boolean;
+  sortOrder?: number;
 }
 
 export interface Discount {
@@ -30,6 +33,7 @@ export interface Promo {
   code: string;
   discount: Discount;
   active: boolean;
+  appliesTo?: "all" | "drink" | "food" | "tag-instagram";
   startDate?: string;
   endDate?: string;
 }
@@ -42,6 +46,14 @@ export interface CartItem {
   price: number;
   quantity: number;
   discount: Discount;
+  type?: MenuItemType;
+}
+
+export interface PaymentRow {
+  id: string;
+  method: PaymentMethod;
+  amount: number;
+  note: string;
 }
 
 export interface Order {
@@ -57,6 +69,13 @@ export interface Order {
   promoId?: string;
   promoSnapshot?: Promo;
   paymentMethod: PaymentMethod;
+  payments: PaymentRow[];
+  totalPaid: number;
+  changeAmount: number;
+  remainingAmount: number;
+  softOpeningEnabled: boolean;
+  tagInstagramEnabled: boolean;
+  instagramTagNote: string;
   status: PaymentStatus;
   totals: OrderTotals;
 }
@@ -64,8 +83,10 @@ export interface Order {
 export interface OrderTotals {
   subtotal: number;
   itemDiscount: number;
+  softOpeningDiscount: number;
   globalDiscount: number;
   promoDiscount: number;
+  tagInstagramDiscount: number;
   finalTotal: number;
 }
 

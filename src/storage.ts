@@ -1,4 +1,5 @@
 import type { PosData, StoreSettings } from "./types";
+import { afterFiveDefaults } from "./utils";
 
 const KEY = "after-five-pos-data-v1";
 
@@ -35,17 +36,40 @@ export const blankData = (): PosData => ({
 export const loadData = (): PosData => {
   try {
     const raw = localStorage.getItem(KEY);
-    if (!raw) return blankData();
+    if (!raw) {
+      const seeded = afterFiveDefaults();
+      return { ...blankData(), ...seeded };
+    }
     const parsed = JSON.parse(raw) as Partial<PosData>;
+    const seeded = (!parsed.categories?.length && !parsed.menuItems?.length) ? afterFiveDefaults() : null;
     return {
-      categories: parsed.categories ?? [],
-      menuItems: parsed.menuItems ?? [],
-      promos: parsed.promos ?? [],
-      orders: parsed.orders ?? [],
+      categories: parsed.categories ?? seeded?.categories ?? [],
+      menuItems: parsed.menuItems ?? seeded?.menuItems ?? [],
+      promos: parsed.promos?.length ? parsed.promos : seeded?.promos ?? [],
+      orders: (parsed.orders ?? []).map((order) => ({
+        ...order,
+        payments: order.payments ?? [{ id: "legacy-payment", method: order.paymentMethod ?? "Cash", amount: order.totals?.finalTotal ?? 0, note: "" }],
+        totalPaid: order.totalPaid ?? (order.status === "Paid" ? order.totals?.finalTotal ?? 0 : 0),
+        changeAmount: order.changeAmount ?? 0,
+        remainingAmount: order.remainingAmount ?? Math.max(0, (order.totals?.finalTotal ?? 0) - (order.totalPaid ?? 0)),
+        softOpeningEnabled: order.softOpeningEnabled ?? false,
+        tagInstagramEnabled: order.tagInstagramEnabled ?? false,
+        instagramTagNote: order.instagramTagNote ?? "",
+        totals: {
+          subtotal: order.totals?.subtotal ?? 0,
+          itemDiscount: order.totals?.itemDiscount ?? 0,
+          softOpeningDiscount: order.totals?.softOpeningDiscount ?? 0,
+          globalDiscount: order.totals?.globalDiscount ?? 0,
+          promoDiscount: order.totals?.promoDiscount ?? 0,
+          tagInstagramDiscount: order.totals?.tagInstagramDiscount ?? 0,
+          finalTotal: order.totals?.finalTotal ?? 0,
+        },
+      })),
       settings: { ...defaultSettings, ...(parsed.settings ?? {}), receiptVisibility: { ...defaultSettings.receiptVisibility, ...(parsed.settings?.receiptVisibility ?? {}) } },
     };
   } catch {
-    return blankData();
+    const seeded = afterFiveDefaults();
+    return { ...blankData(), ...seeded };
   }
 };
 

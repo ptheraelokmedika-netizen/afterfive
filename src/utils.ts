@@ -1,4 +1,4 @@
-import type { CartItem, Discount, Order, OrderTotals, Promo, ReceiptSize } from "./types";
+import type { CartItem, Discount, MenuCategory, MenuItem, Order, OrderTotals, Promo, ReceiptSize } from "./types";
 
 export const uid = () => crypto.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 
@@ -24,19 +24,32 @@ export const isPromoActive = (promo: Promo, date = todayInput()) => {
   return true;
 };
 
-export const calculateTotals = (items: CartItem[], globalDiscount: Discount, promo?: Promo): OrderTotals => {
+export const calculateTotals = (items: CartItem[], globalDiscount: Discount, promo?: Promo, softOpeningEnabled = false, tagInstagramEnabled = false): OrderTotals => {
   const subtotal = items.reduce((sum, item) => sum + item.price * item.quantity, 0);
   const itemDiscount = items.reduce((sum, item) => sum + calculateDiscount(item.price * item.quantity, item.discount), 0);
   const afterItems = Math.max(0, subtotal - itemDiscount);
-  const global = calculateDiscount(afterItems, globalDiscount);
-  const afterGlobal = Math.max(0, afterItems - global);
+  const softOpeningDiscount = softOpeningEnabled
+    ? items.reduce((sum, item) => {
+        if (item.type !== "drink") return sum;
+        const lineBase = item.price * item.quantity;
+        const lineAfterManual = Math.max(0, lineBase - calculateDiscount(lineBase, item.discount));
+        return sum + calculateDiscount(lineAfterManual, { type: "percentage", amount: 10 });
+      }, 0)
+    : 0;
+  const afterSoftOpening = Math.max(0, afterItems - softOpeningDiscount);
+  const global = calculateDiscount(afterSoftOpening, globalDiscount);
+  const afterGlobal = Math.max(0, afterSoftOpening - global);
   const promoDiscount = promo ? calculateDiscount(afterGlobal, promo.discount) : 0;
+  const afterPromo = Math.max(0, afterGlobal - promoDiscount);
+  const tagInstagramDiscount = tagInstagramEnabled ? calculateDiscount(afterPromo, { type: "percentage", amount: 5 }) : 0;
   return {
     subtotal,
     itemDiscount,
+    softOpeningDiscount,
     globalDiscount: global,
     promoDiscount,
-    finalTotal: Math.max(0, afterGlobal - promoDiscount),
+    tagInstagramDiscount,
+    finalTotal: Math.max(0, afterPromo - tagInstagramDiscount),
   };
 };
 
@@ -78,3 +91,52 @@ export const readFileDataUrl = (file: File) =>
     reader.onerror = () => reject(new Error("Image could not be read."));
     reader.readAsDataURL(file);
   });
+
+export const makePreviewNumber = () => {
+  const now = new Date();
+  const stamp = now.toISOString().slice(0, 10).replace(/-/g, "");
+  const time = now.toTimeString().slice(0, 8).replace(/:/g, "");
+  return `AF-PREVIEW-${stamp}-${time}`;
+};
+
+export const afterFiveDefaults = () => {
+  const coffee: MenuCategory = { id: uid(), name: "Coffee", active: true, type: "drink", sortOrder: 1 };
+  const nonCoffee: MenuCategory = { id: uid(), name: "Non Coffee", active: true, type: "drink", sortOrder: 2 };
+  const makeItem = (name: string, price: number, category: MenuCategory, sortOrder: number): MenuItem => ({
+    id: uid(),
+    name,
+    categoryId: category.id,
+    price,
+    type: "drink",
+    active: true,
+    sortOrder,
+  });
+  const menuItems = [
+    makeItem("Black", 20000, coffee, 1),
+    makeItem("White", 25000, coffee, 2),
+    makeItem("Cappuccino", 25000, coffee, 3),
+    makeItem("Citrus Black", 35000, coffee, 4),
+    makeItem("Butterscotch Seasalt Latte", 35000, coffee, 5),
+    makeItem("Cheetos Latte", 35000, coffee, 6),
+    makeItem("Pistachio Latte", 35000, coffee, 7),
+    makeItem("After Five Classic", 30000, coffee, 8),
+    makeItem("Classic Brown", 30000, coffee, 9),
+    makeItem("Wafer Latte", 35000, coffee, 10),
+    makeItem("After Five Signature", 48000, coffee, 11),
+    makeItem("Matcha", 35000, nonCoffee, 1),
+    makeItem("Strawberry Matcha", 40000, nonCoffee, 2),
+    makeItem("Mango Matcha", 40000, nonCoffee, 3),
+    makeItem("Chocolate", 35000, nonCoffee, 4),
+    makeItem("Pistachio Chocolate", 40000, nonCoffee, 5),
+    makeItem("Taro", 30000, nonCoffee, 6),
+    makeItem("Lemon Tea", 18000, nonCoffee, 7),
+    makeItem("Mango Yogurt", 38000, nonCoffee, 8),
+    makeItem("Strawberry Yogurt", 38000, nonCoffee, 9),
+    makeItem("Orange Yogurt", 38000, nonCoffee, 10),
+  ];
+  const promos: Promo[] = [
+    { id: uid(), name: "Soft Opening Drinks 10%", code: "SOFTOPENING10", discount: { type: "percentage", amount: 10 }, appliesTo: "drink", active: true },
+    { id: uid(), name: "Tag Instagram Extra 5%", code: "TAGIG5", discount: { type: "percentage", amount: 5 }, appliesTo: "tag-instagram", active: true },
+  ];
+  return { categories: [coffee, nonCoffee], menuItems, promos };
+};
