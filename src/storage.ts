@@ -33,6 +33,18 @@ export const blankData = (): PosData => ({
   settings: defaultSettings,
 });
 
+const withCoreCategories = (data: Pick<PosData, "categories" | "menuItems" | "promos">) => {
+  const categories = [...data.categories];
+  const ensure = (name: "Coffee" | "Non Coffee" | "Food", type: "drink" | "food", sortOrder: number) => {
+    if (categories.some((category) => category.name.trim().toLowerCase() === name.toLowerCase())) return;
+    categories.push({ id: crypto.randomUUID(), name, active: true, type, sortOrder });
+  };
+  ensure("Coffee", "drink", 1);
+  ensure("Non Coffee", "drink", 2);
+  ensure("Food", "food", 3);
+  return { ...data, categories };
+};
+
 export const loadData = (): PosData => {
   try {
     const raw = localStorage.getItem(KEY);
@@ -41,11 +53,11 @@ export const loadData = (): PosData => {
       return { ...blankData(), ...seeded };
     }
     const parsed = JSON.parse(raw) as Partial<PosData>;
-    const seeded = !parsed.menuItems?.length ? mergeAfterFiveDefaults(parsed) : {
+    const seeded = withCoreCategories(!parsed.menuItems?.length ? mergeAfterFiveDefaults(parsed) : {
       categories: parsed.categories ?? [],
       menuItems: parsed.menuItems ?? [],
       promos: parsed.promos ?? [],
-    };
+    });
     return {
       categories: seeded.categories,
       menuItems: seeded.menuItems,

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { CalendarDays, CreditCard, Download, FileText, History, Printer, Receipt, Save, Settings, ShoppingCart, Tags, Trash2, Upload } from "lucide-react";
+import { CalendarDays, CreditCard, Download, FileText, History, Minus, Plus, Printer, Receipt, Save, Search, Settings, ShoppingCart, Tags, Trash2, Upload, X } from "lucide-react";
 import { blankData, clearStoredData, loadData, saveData } from "./storage";
 import type { CartItem, Discount, MenuCategory, MenuItem, Order, PaymentMethod, PaymentRow, PaymentStatus, PosData, Promo, ReceiptSize } from "./types";
 import { calculateTotals, downloadFile, formatDateLong, isPromoActive, makeOrderNumber, makePreviewNumber, mergeAfterFiveDefaults, parseNumber, readFileDataUrl, readFileText, receiptClass, rupiah, todayInput, uid } from "./utils";
@@ -17,6 +17,10 @@ function App() {
   const [data, setData] = useState<PosData>(() => loadData());
   const [page, setPage] = useState<Page>("pos");
   const [selectedCategory, setSelectedCategory] = useState("all");
+  const [menuSearch, setMenuSearch] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [menuQuantities, setMenuQuantities] = useState<Record<string, number>>({});
+  const searchRef = useRef<HTMLDivElement>(null);
   const [cart, setCart] = useState<CartItem[]>([]);
   const [globalDiscount, setGlobalDiscount] = useState<Discount>(emptyDiscount);
   const [promoId, setPromoId] = useState("");
@@ -45,13 +49,20 @@ function App() {
   const changeAmount = Math.max(0, totalPaid - totals.finalTotal);
   const primaryPaymentMethod = payments[0]?.method || "Cash";
   const categoryName = (categoryId: string, fallback = "") => data.categories.find((category) => category.id === categoryId)?.name || fallback || "Tanpa Kategori";
-  const isLegacyTypeCategory = (name: string) => ["drinks", "drink", "food"].includes(name.trim().toLowerCase());
+  const isLegacyTypeCategory = (name: string) => ["drinks", "drink"].includes(name.trim().toLowerCase());
   const activeCategories = data.categories.filter((category) =>
     category.active &&
     !isLegacyTypeCategory(category.name) &&
     data.menuItems.some((item) => item.active && (item.categoryId === category.id || item.categoryName === category.name))
   );
-  const visibleItems = data.menuItems.filter((item) => item.active && (selectedCategory === "all" || item.categoryId === selectedCategory || item.categoryName === categoryName(selectedCategory)));
+  const normalizedSearch = menuSearch.trim().toLowerCase();
+  const matchesSearch = (item: MenuItem) => {
+    if (!normalizedSearch) return true;
+    const haystack = `${item.name} ${categoryName(item.categoryId, item.categoryName)} ${item.type}`.toLowerCase();
+    return haystack.includes(normalizedSearch);
+  };
+  const visibleItems = data.menuItems.filter((item) => item.active && (selectedCategory === "all" || item.categoryId === selectedCategory || item.categoryName === categoryName(selectedCategory)) && matchesSearch(item));
+  const searchResults = data.menuItems.filter((item) => item.active && matchesSearch(item)).slice(0, 8);
   const heldOrders = data.orders.filter((order) => order.status === "Hold" || order.status === "Partial");
 
   const updateData = (next: Partial<PosData>) => setData((current) => ({ ...current, ...next }));
@@ -70,16 +81,41 @@ function App() {
     setEditingOrderId("");
   };
 
-  const addToCart = (item: MenuItem) => {
+  useEffect(() => {
+    const onPointerDown = (event: PointerEvent) => {
+      if (searchRef.current && !searchRef.current.contains(event.target as Node)) setSearchOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setSearchOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, []);
+
+  const addToCart = (item: MenuItem, quantity = 1) => {
+    const safeQuantity = Math.max(1, quantity);
     setCart((current) => {
       const existing = current.find((row) => row.menuItemId === item.id);
-      if (existing) return current.map((row) => (row.menuItemId === item.id ? { ...row, quantity: row.quantity + 1 } : row));
-      return [...current, { id: uid(), menuItemId: item.id, name: item.name, categoryName: categoryName(item.categoryId, item.categoryName), price: item.price, quantity: 1, discount: emptyDiscount, type: item.type }];
+      if (existing) return current.map((row) => (row.menuItemId === item.id ? { ...row, quantity: row.quantity + safeQuantity } : row));
+      return [...current, { id: uid(), menuItemId: item.id, name: item.name, categoryName: categoryName(item.categoryId, item.categoryName), price: item.price, quantity: safeQuantity, discount: emptyDiscount, type: item.type }];
     });
   };
 
   const patchCart = (id: string, patch: Partial<CartItem>) => setCart((current) => current.map((item) => (item.id === id ? { ...item, ...patch } : item)));
   const removeCart = (id: string) => setCart((current) => current.filter((item) => item.id !== id));
+  const setMenuQuantity = (itemId: string, quantity: number) => setMenuQuantities((current) => ({ ...current, [itemId]: Math.max(1, quantity) }));
+  const menuQuantity = (itemId: string) => menuQuantities[itemId] ?? 1;
+  const changeCartQuantity = (item: CartItem, quantity: number) => {
+    if (quantity < 1) {
+      if (confirm(`Hapus ${item.name} dari pesanan?`)) removeCart(item.id);
+      return;
+    }
+    patchCart(item.id, { quantity });
+  };
 
   const buildOrder = (status: PaymentStatus, preview = false): Order | null => {
     if (cart.length === 0) {
@@ -263,14 +299,44 @@ function App() {
                     <button key={category.id} className={selectedCategory === category.id ? "active" : ""} onClick={() => setSelectedCategory(category.id)}>{category.name}</button>
                   ))}
                 </div>
+                <div className="menu-search" ref={searchRef}>
+                  <Search size={18} />
+                  <input
+                    value={menuSearch}
+                    onFocus={() => setSearchOpen(true)}
+                    onChange={(event) => {
+                      setMenuSearch(event.target.value);
+                      setSearchOpen(true);
+                    }}
+                    placeholder="Cari menu, contoh: matcha, latte, black..."
+                  />
+                  {menuSearch && <button className="search-clear" onClick={() => { setMenuSearch(""); setSearchOpen(false); }}><X size={16} /></button>}
+                  {searchOpen && menuSearch && (
+                    <div className="search-results">
+                      {searchResults.map((item) => (
+                        <button key={item.id} className="search-result" onClick={() => { addToCart(item); setSearchOpen(false); }}>
+                          <span><strong>{item.name}</strong><small>{categoryName(item.categoryId, item.categoryName)} • {rupiah(item.price)}</small></span>
+                          <b>Tambah</b>
+                        </button>
+                      ))}
+                      {searchResults.length === 0 && <div className="search-empty">Menu tidak ditemukan.</div>}
+                    </div>
+                  )}
+                </div>
                 <div className="menu-grid">
                   {visibleItems.map((item) => (
-                    <button key={item.id} className="menu-card" onClick={() => addToCart(item)}>
-                      <span>{item.type === "drink" ? "Drink" : "Food"}</span>
+                    <div key={item.id} className={`menu-card ${categoryName(item.categoryId, item.categoryName).toLowerCase().replace(/\s+/g, "-")}`}>
+                      <div className="menu-card-top">
+                        <span className="category-pill">{categoryName(item.categoryId, item.categoryName)}</span>
+                        <span className="type-pill">{item.type === "drink" ? "Drink" : "Food"}</span>
+                      </div>
                       <strong>{item.name}</strong>
-                      <small>{categoryName(item.categoryId, item.categoryName)}</small>
                       <b>{rupiah(item.price)}</b>
-                    </button>
+                      <div className="menu-card-actions">
+                        <QuantityStepper value={menuQuantity(item.id)} onChange={(quantity) => setMenuQuantity(item.id, quantity)} />
+                        <button className="primary add-menu" onClick={() => addToCart(item, menuQuantity(item.id))}>Tambah</button>
+                      </div>
+                    </div>
                   ))}
                   {visibleItems.length === 0 && <EmptyState title="Belum ada menu aktif" text="Tambahkan kategori dan item di halaman Menu." />}
                 </div>
@@ -284,12 +350,13 @@ function App() {
                 <div className="cart-list">
                   {cart.map((item) => (
                     <div className="cart-row" key={item.id}>
-                      <div>
+                      <div className="cart-item-main">
                         <strong>{item.name}</strong>
-                        <small>{rupiah(item.price)} x {item.quantity}</small>
+                        <small><span className={`cart-badge ${item.categoryName.toLowerCase().replace(/\s+/g, "-")}`}>{item.categoryName}</span> {rupiah(item.price)}</small>
                       </div>
-                      <input className="qty" type="number" min={1} value={item.quantity} onChange={(event) => patchCart(item.id, { quantity: Math.max(1, Number(event.target.value)) })} />
+                      <QuantityStepper value={item.quantity} onChange={(quantity) => changeCartQuantity(item, quantity)} />
                       <DiscountEditor value={item.discount} onChange={(discount) => patchCart(item.id, { discount })} label="Diskon Item" />
+                      <strong className="line-total">{rupiah(item.price * item.quantity)}</strong>
                       <button className="icon danger" title="Hapus item" onClick={() => removeCart(item.id)}><Trash2 size={16} /></button>
                     </div>
                   ))}
@@ -410,6 +477,16 @@ function DiscountEditor({ value, onChange, label }: { value: Discount; onChange:
         <option value="percentage">%</option>
       </select>
       <input value={value.amount || ""} inputMode="numeric" onChange={(event) => onChange({ ...value, amount: parseNumber(event.target.value) })} placeholder="0" />
+    </div>
+  );
+}
+
+function QuantityStepper({ value, onChange }: { value: number; onChange: (value: number) => void }) {
+  return (
+    <div className="qty-stepper">
+      <button type="button" onClick={() => onChange(value - 1)}><Minus size={14} /></button>
+      <input value={value} inputMode="numeric" onChange={(event) => onChange(Math.max(1, parseNumber(event.target.value)))} />
+      <button type="button" onClick={() => onChange(value + 1)}><Plus size={14} /></button>
     </div>
   );
 }
@@ -620,8 +697,10 @@ function PromoPage({ promos, setPromos }: { promos: Promo[]; setPromos: (promos:
 
 function MenuPage({ categories, items, setCategories, setItems, onRestoreDefaults }: { categories: MenuCategory[]; items: MenuItem[]; setCategories: (categories: MenuCategory[]) => void; setItems: (items: MenuItem[]) => void; onRestoreDefaults: () => void }) {
   const [catName, setCatName] = useState("");
+  const [menuFilter, setMenuFilter] = useState("");
   const [draft, setDraft] = useState<MenuItem>({ id: "", name: "", categoryId: "", price: 0, type: "drink", active: true });
-  const categoryOptions = categories.filter((category) => !["drinks", "drink", "food"].includes(category.name.trim().toLowerCase()));
+  const categoryOptions = categories.filter((category) => !["drinks", "drink"].includes(category.name.trim().toLowerCase()));
+  const filteredItems = items.filter((item) => `${item.name} ${categories.find((cat) => cat.id === item.categoryId)?.name || item.categoryName || ""} ${item.type}`.toLowerCase().includes(menuFilter.toLowerCase()));
   const saveCategory = () => {
     if (!catName.trim()) return;
     setCategories([...categories, { id: uid(), name: catName.trim(), active: true }]);
@@ -647,6 +726,7 @@ function MenuPage({ categories, items, setCategories, setItems, onRestoreDefault
         </div>
         <div>
           <h3>Menu Items</h3>
+          <input className="settings-search" value={menuFilter} onChange={(event) => setMenuFilter(event.target.value)} placeholder="Cari menu items..." />
           <div className="form-grid">
             <label>Item Name<input value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} /></label>
             <label>Category<select value={draft.categoryId} onChange={(event) => setDraft({ ...draft, categoryId: event.target.value, categoryName: categories.find((cat) => cat.id === event.target.value)?.name })}><option value="">Pilih</option>{categoryOptions.map((cat) => <option key={cat.id} value={cat.id}>{cat.name}</option>)}</select></label>
@@ -655,7 +735,7 @@ function MenuPage({ categories, items, setCategories, setItems, onRestoreDefault
             <label className="check"><input type="checkbox" checked={draft.active} onChange={(event) => setDraft({ ...draft, active: event.target.checked })} /> Active</label>
           </div>
           <button className="primary" onClick={saveItem}>Simpan Item</button>
-          <SimpleTable rows={items.map((item) => ({ ...item, category: categories.find((cat) => cat.id === item.categoryId)?.name || item.categoryName || "-" }))} columns={["name", "category", "price", "type", "active"]} onEdit={(item) => setDraft(item)} onDelete={(item) => confirm("Hapus menu item?") && setItems(items.filter((row) => row.id !== item.id))} />
+          <SimpleTable rows={filteredItems.map((item) => ({ ...item, category: categories.find((cat) => cat.id === item.categoryId)?.name || item.categoryName || "-" }))} columns={["name", "category", "price", "type", "active"]} onEdit={(item) => setDraft(item)} onDelete={(item) => confirm("Hapus menu item?") && setItems(items.filter((row) => row.id !== item.id))} />
         </div>
       </div>
     </section>

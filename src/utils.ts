@@ -17,6 +17,24 @@ export const calculateDiscount = (base: number, discount: Discount) => {
   return Math.max(0, Math.min(base, Math.round(raw || 0)));
 };
 
+export const isDrinkItem = (item: CartItem | MenuItem) => item.type === "drink";
+
+const lineManualDiscount = (item: CartItem) => calculateDiscount(item.price * item.quantity, item.discount);
+
+const lineAfterManualDiscount = (item: CartItem) => Math.max(0, item.price * item.quantity - lineManualDiscount(item));
+
+export const calculateDrinkEligibleSubtotal = (items: CartItem[]) =>
+  items.reduce((sum, item) => sum + (isDrinkItem(item) ? lineAfterManualDiscount(item) : 0), 0);
+
+export const calculateSoftOpeningDiscount = (items: CartItem[], enabled = true) =>
+  enabled ? calculateDiscount(calculateDrinkEligibleSubtotal(items), { type: "percentage", amount: 10 }) : 0;
+
+export const calculateInstagramTagDiscount = (items: CartItem[], softOpeningDiscount: number, enabled = true) => {
+  if (!enabled) return 0;
+  const eligibleAfterSoftOpening = Math.max(0, calculateDrinkEligibleSubtotal(items) - softOpeningDiscount);
+  return calculateDiscount(eligibleAfterSoftOpening, { type: "percentage", amount: 5 });
+};
+
 export const isPromoActive = (promo: Promo, date = todayInput()) => {
   if (!promo.active) return false;
   if (promo.startDate && promo.startDate > date) return false;
@@ -26,22 +44,18 @@ export const isPromoActive = (promo: Promo, date = todayInput()) => {
 
 export const calculateTotals = (items: CartItem[], globalDiscount: Discount, promo?: Promo, softOpeningEnabled = false, tagInstagramEnabled = false): OrderTotals => {
   const subtotal = items.reduce((sum, item) => sum + item.price * item.quantity, 0);
-  const itemDiscount = items.reduce((sum, item) => sum + calculateDiscount(item.price * item.quantity, item.discount), 0);
+  const itemDiscount = items.reduce((sum, item) => sum + lineManualDiscount(item), 0);
   const afterItems = Math.max(0, subtotal - itemDiscount);
-  const softOpeningDiscount = softOpeningEnabled
-    ? items.reduce((sum, item) => {
-        if (item.type !== "drink") return sum;
-        const lineBase = item.price * item.quantity;
-        const lineAfterManual = Math.max(0, lineBase - calculateDiscount(lineBase, item.discount));
-        return sum + calculateDiscount(lineAfterManual, { type: "percentage", amount: 10 });
-      }, 0)
-    : 0;
+  const softOpeningDiscount = calculateSoftOpeningDiscount(items, softOpeningEnabled);
   const afterSoftOpening = Math.max(0, afterItems - softOpeningDiscount);
-  const global = calculateDiscount(afterSoftOpening, globalDiscount);
-  const afterGlobal = Math.max(0, afterSoftOpening - global);
+  const tagInstagramDiscount = calculateInstagramTagDiscount(items, softOpeningDiscount, tagInstagramEnabled);
+  const afterTagInstagram = Math.max(0, afterSoftOpening - tagInstagramDiscount);
+  const global = calculateDiscount(afterTagInstagram, globalDiscount);
+  const afterGlobal = Math.max(0, afterTagInstagram - global);
   const promoDiscount = promo ? calculateDiscount(afterGlobal, promo.discount) : 0;
   const afterPromo = Math.max(0, afterGlobal - promoDiscount);
-  const tagInstagramDiscount = tagInstagramEnabled ? calculateDiscount(afterPromo, { type: "percentage", amount: 5 }) : 0;
+  // Example: Black drink 20k + Lemon Tea drink 18k + Croissant food 25k.
+  // Soft Opening is 10% x 38k = 3.8k; Tag Instagram is 5% x (38k - 3.8k). Croissant is excluded from both.
   return {
     subtotal,
     itemDiscount,
@@ -49,7 +63,7 @@ export const calculateTotals = (items: CartItem[], globalDiscount: Discount, pro
     globalDiscount: global,
     promoDiscount,
     tagInstagramDiscount,
-    finalTotal: Math.max(0, afterPromo - tagInstagramDiscount),
+    finalTotal: afterPromo,
   };
 };
 
@@ -102,6 +116,7 @@ export const makePreviewNumber = () => {
 export const afterFiveDefaults = () => {
   const coffee: MenuCategory = { id: uid(), name: "Coffee", active: true, type: "drink", sortOrder: 1 };
   const nonCoffee: MenuCategory = { id: uid(), name: "Non Coffee", active: true, type: "drink", sortOrder: 2 };
+  const food: MenuCategory = { id: uid(), name: "Food", active: true, type: "food", sortOrder: 3 };
   const makeItem = (name: string, price: number, category: MenuCategory, sortOrder: number): MenuItem => ({
     id: uid(),
     name,
@@ -139,27 +154,28 @@ export const afterFiveDefaults = () => {
     { id: uid(), name: "Soft Opening Drinks 10%", code: "SOFTOPENING10", discount: { type: "percentage", amount: 10 }, appliesTo: "drink", active: true },
     { id: uid(), name: "Tag Instagram Extra 5%", code: "TAGIG5", discount: { type: "percentage", amount: 5 }, appliesTo: "tag-instagram", active: true },
   ];
-  return { categories: [coffee, nonCoffee], menuItems, promos };
+  return { categories: [coffee, nonCoffee, food], menuItems, promos };
 };
 
 export const mergeAfterFiveDefaults = <T extends { categories?: MenuCategory[]; menuItems?: MenuItem[]; promos?: Promo[] }>(data: T) => {
   const defaults = afterFiveDefaults();
   const categories = [...(data.categories ?? [])];
   const findCategory = (name: string) => categories.find((category) => category.name.trim().toLowerCase() === name.toLowerCase());
-  const ensureCategory = (name: "Coffee" | "Non Coffee", sortOrder: number) => {
+  const ensureCategory = (name: "Coffee" | "Non Coffee" | "Food", sortOrder: number, type: "drink" | "food") => {
     const existing = findCategory(name);
     if (existing) {
       existing.active = true;
-      existing.type = "drink";
+      existing.type = type;
       existing.sortOrder = existing.sortOrder ?? sortOrder;
       return existing;
     }
-    const created: MenuCategory = { id: uid(), name, active: true, type: "drink", sortOrder };
+    const created: MenuCategory = { id: uid(), name, active: true, type, sortOrder };
     categories.push(created);
     return created;
   };
-  const coffee = ensureCategory("Coffee", 1);
-  const nonCoffee = ensureCategory("Non Coffee", 2);
+  const coffee = ensureCategory("Coffee", 1, "drink");
+  const nonCoffee = ensureCategory("Non Coffee", 2, "drink");
+  ensureCategory("Food", 3, "food");
   const categoryForDefault = (index: number) => (index > 10 ? nonCoffee : coffee);
   const existingItems = new Set((data.menuItems ?? []).map((item) => item.name.trim().toLowerCase()));
   const menuItems = [
