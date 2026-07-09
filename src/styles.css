@@ -451,12 +451,12 @@ th {
 
 .payment-box {
   display: grid;
-  gap: 10px;
-  margin-top: 12px;
-  padding: 12px;
+  gap: 14px;
+  margin-top: 14px;
+  padding: 14px;
   border-radius: 8px;
-  background: #fbf8f2;
-  border: 1px solid #e8dfcf;
+  background: linear-gradient(180deg, #fffaf0, #f8efe1);
+  border: 1px solid #e5d3ad;
 }
 
 .quick-pay {
@@ -467,14 +467,30 @@ th {
 
 .payment-row {
   display: grid;
-  grid-template-columns: 120px 1fr 1fr 40px;
-  gap: 8px;
-  align-items: center;
+  grid-template-columns: 1fr;
+  gap: 10px;
+  align-items: stretch;
+  padding: 12px;
+  border-radius: 8px;
+  background: #fffdfa;
+  border: 1px solid #eadfcb;
+  box-shadow: 0 8px 20px rgba(46, 32, 18, 0.06);
+}
+
+.payment-amount {
+  min-height: 48px;
+  font-size: 18px;
+  font-weight: 800;
+}
+
+.payment-remove {
+  display: flex;
+  justify-content: flex-end;
 }
 
 .payment-summary {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px;
 }
 

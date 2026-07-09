@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { CalendarDays, CreditCard, Download, FileText, History, Printer, Receipt, Save, Settings, ShoppingCart, Tags, Trash2, Upload } from "lucide-react";
 import { blankData, clearStoredData, loadData, saveData } from "./storage";
 import type { CartItem, Discount, MenuCategory, MenuItem, Order, PaymentMethod, PaymentRow, PaymentStatus, PosData, Promo, ReceiptSize } from "./types";
-import { afterFiveDefaults, calculateTotals, downloadFile, formatDateLong, isPromoActive, makeOrderNumber, makePreviewNumber, parseNumber, readFileDataUrl, readFileText, receiptClass, rupiah, todayInput, uid } from "./utils";
+import { calculateTotals, downloadFile, formatDateLong, isPromoActive, makeOrderNumber, makePreviewNumber, mergeAfterFiveDefaults, parseNumber, readFileDataUrl, readFileText, receiptClass, rupiah, todayInput, uid } from "./utils";
 import { isSupabaseConfigured, supabasePublishableKey, supabaseUrl } from "./lib/supabaseClient";
 import { pullSupabaseToLocal, pushLocalToSupabase } from "./lib/storageAdapter";
 
@@ -44,8 +44,14 @@ function App() {
   const remainingAmount = Math.max(0, totals.finalTotal - totalPaid);
   const changeAmount = Math.max(0, totalPaid - totals.finalTotal);
   const primaryPaymentMethod = payments[0]?.method || "Cash";
-  const activeCategories = data.categories.filter((category) => category.active);
-  const visibleItems = data.menuItems.filter((item) => item.active && (selectedCategory === "all" || item.categoryId === selectedCategory));
+  const categoryName = (categoryId: string, fallback = "") => data.categories.find((category) => category.id === categoryId)?.name || fallback || "Tanpa Kategori";
+  const isLegacyTypeCategory = (name: string) => ["drinks", "drink", "food"].includes(name.trim().toLowerCase());
+  const activeCategories = data.categories.filter((category) =>
+    category.active &&
+    !isLegacyTypeCategory(category.name) &&
+    data.menuItems.some((item) => item.active && (item.categoryId === category.id || item.categoryName === category.name))
+  );
+  const visibleItems = data.menuItems.filter((item) => item.active && (selectedCategory === "all" || item.categoryId === selectedCategory || item.categoryName === categoryName(selectedCategory)));
   const heldOrders = data.orders.filter((order) => order.status === "Hold" || order.status === "Partial");
 
   const updateData = (next: Partial<PosData>) => setData((current) => ({ ...current, ...next }));
@@ -64,13 +70,11 @@ function App() {
     setEditingOrderId("");
   };
 
-  const categoryName = (categoryId: string) => data.categories.find((category) => category.id === categoryId)?.name || "Tanpa Kategori";
-
   const addToCart = (item: MenuItem) => {
     setCart((current) => {
       const existing = current.find((row) => row.menuItemId === item.id);
       if (existing) return current.map((row) => (row.menuItemId === item.id ? { ...row, quantity: row.quantity + 1 } : row));
-      return [...current, { id: uid(), menuItemId: item.id, name: item.name, categoryName: categoryName(item.categoryId), price: item.price, quantity: 1, discount: emptyDiscount, type: item.type }];
+      return [...current, { id: uid(), menuItemId: item.id, name: item.name, categoryName: categoryName(item.categoryId, item.categoryName), price: item.price, quantity: 1, discount: emptyDiscount, type: item.type }];
     });
   };
 
@@ -187,23 +191,19 @@ function App() {
     resetSale();
   };
 
-  const restoreDefaultMenu = () => {
+  const restoreDefaultMenu = async () => {
     if (!confirm("Restore After Five Default Menu? Item yang sudah ada tidak akan diduplikasi.")) return;
-    const defaults = afterFiveDefaults();
-    const existingCategories = new Set(data.categories.map((category) => category.name.toLowerCase()));
-    const categoriesToAdd = defaults.categories.filter((category) => !existingCategories.has(category.name.toLowerCase()));
-    const mergedCategories = [...data.categories, ...categoriesToAdd];
-    const categoryByName = (name: string) => mergedCategories.find((category) => category.name.toLowerCase() === name.toLowerCase())!;
-    const existingItems = new Set(data.menuItems.map((item) => item.name.toLowerCase()));
-    const itemsToAdd = defaults.menuItems
-      .filter((item) => !existingItems.has(item.name.toLowerCase()))
-      .map((item) => ({ ...item, categoryId: defaults.menuItems.indexOf(item) > 10 ? categoryByName("Non Coffee").id : categoryByName("Coffee").id }));
-    const existingPromos = new Set(data.promos.map((promo) => promo.code.toLowerCase()));
-    updateData({
-      categories: mergedCategories,
-      menuItems: [...data.menuItems, ...itemsToAdd],
-      promos: [...data.promos, ...defaults.promos.filter((promo) => !existingPromos.has(promo.code.toLowerCase()))],
-    });
+    const merged = mergeAfterFiveDefaults(data);
+    const nextData = { ...data, ...merged };
+    setData(nextData);
+    setSelectedCategory("all");
+    if (isSupabaseConfigured) {
+      try {
+        await pushLocalToSupabase(nextData);
+      } catch (error) {
+        alert(error instanceof Error ? `Menu restored locally, but Supabase sync failed: ${error.message}` : "Menu restored locally, but Supabase sync failed.");
+      }
+    }
   };
 
   const dateInRange = (value: string, start?: string, end?: string) => {
@@ -268,7 +268,7 @@ function App() {
                     <button key={item.id} className="menu-card" onClick={() => addToCart(item)}>
                       <span>{item.type === "drink" ? "Drink" : "Food"}</span>
                       <strong>{item.name}</strong>
-                      <small>{categoryName(item.categoryId)}</small>
+                      <small>{categoryName(item.categoryId, item.categoryName)}</small>
                       <b>{rupiah(item.price)}</b>
                     </button>
                   ))}
@@ -314,14 +314,15 @@ function App() {
                   </div>
                   {payments.map((payment) => (
                     <div className="payment-row" key={payment.id}>
-                      <select value={payment.method} onChange={(event) => setPayments((rows) => rows.map((row) => row.id === payment.id ? { ...row, method: event.target.value as PaymentMethod } : row))}>{paymentMethods.map((method) => <option key={method}>{method}</option>)}</select>
-                      <input inputMode="numeric" value={payment.amount || ""} placeholder="Nominal" onChange={(event) => setPayments((rows) => rows.map((row) => row.id === payment.id ? { ...row, amount: parseNumber(event.target.value) } : row))} />
-                      <input value={payment.note} placeholder="Ref/note" onChange={(event) => setPayments((rows) => rows.map((row) => row.id === payment.id ? { ...row, note: event.target.value } : row))} />
-                      <button className="icon danger" onClick={() => setPayments((rows) => rows.length > 1 ? rows.filter((row) => row.id !== payment.id) : [emptyPayment()])}><Trash2 size={16} /></button>
+                      <label>Payment Method<select value={payment.method} onChange={(event) => setPayments((rows) => rows.map((row) => row.id === payment.id ? { ...row, method: event.target.value as PaymentMethod } : row))}>{paymentMethods.map((method) => <option key={method}>{method}</option>)}</select></label>
+                      <label>Nominal Pembayaran<input className="payment-amount" inputMode="numeric" value={payment.amount || ""} placeholder="0" onChange={(event) => setPayments((rows) => rows.map((row) => row.id === payment.id ? { ...row, amount: parseNumber(event.target.value) } : row))} /></label>
+                      <label>Reference / note<input value={payment.note} placeholder="Nomor referensi / catatan" onChange={(event) => setPayments((rows) => rows.map((row) => row.id === payment.id ? { ...row, note: event.target.value } : row))} /></label>
+                      <div className="payment-remove"><button className="danger" onClick={() => setPayments((rows) => rows.length > 1 ? rows.filter((row) => row.id !== payment.id) : [emptyPayment()])}><Trash2 size={16} /> Remove</button></div>
                     </div>
                   ))}
                   <button onClick={() => setPayments((rows) => [...rows, emptyPayment("QRIS")])}>Tambah Pembayaran</button>
                   <div className="payment-summary">
+                    <span>Total Akhir <b>{rupiah(totals.finalTotal)}</b></span>
                     <span>Total Dibayar <b>{rupiah(totalPaid)}</b></span>
                     <span>Sisa Pembayaran <b>{rupiah(remainingAmount)}</b></span>
                     <span>Kembalian <b>{rupiah(changeAmount)}</b></span>
@@ -418,10 +419,10 @@ function TotalsBox({ totals }: { totals: ReturnType<typeof calculateTotals> }) {
     <div className="totals">
       <span>Subtotal <b>{rupiah(totals.subtotal)}</b></span>
       <span>Diskon Item <b>-{rupiah(totals.itemDiscount)}</b></span>
-      <span>Promo Soft Opening 10% <b>-{rupiah(totals.softOpeningDiscount)}</b></span>
+      {totals.softOpeningDiscount > 0 && <span>Soft Opening 10% All Drinks <b>-{rupiah(totals.softOpeningDiscount)}</b></span>}
       <span>Diskon Global <b>-{rupiah(totals.globalDiscount)}</b></span>
       <span>Promo Tambahan <b>-{rupiah(totals.promoDiscount)}</b></span>
-      <span>Extra Tag Instagram 5% <b>-{rupiah(totals.tagInstagramDiscount)}</b></span>
+      {totals.tagInstagramDiscount > 0 && <span>Extra Tag Instagram 5% <b>-{rupiah(totals.tagInstagramDiscount)}</b></span>}
       <strong>Total Akhir <b>{rupiah(totals.finalTotal)}</b></strong>
     </div>
   );
@@ -501,10 +502,10 @@ function PrintableReceipt({ order, settings }: { order: Order; settings: PosData
         <hr />
         <div className="receipt-line"><span>Subtotal</span><b>{rupiah(order.totals.subtotal)}</b></div>
         {show.discounts && <div className="receipt-line"><span>Diskon Item</span><b>-{rupiah(order.totals.itemDiscount)}</b></div>}
-        {show.discounts && <div className="receipt-line"><span>Soft Opening 10%</span><b>-{rupiah(order.totals.softOpeningDiscount)}</b></div>}
+        {show.discounts && order.totals.softOpeningDiscount > 0 && <div className="receipt-line"><span>Soft Opening 10% All Drinks</span><b>-{rupiah(order.totals.softOpeningDiscount)}</b></div>}
         {show.discounts && <div className="receipt-line"><span>Diskon Global</span><b>-{rupiah(order.totals.globalDiscount)}</b></div>}
         {show.discounts && <div className="receipt-line"><span>Promo Tambahan</span><b>-{rupiah(order.totals.promoDiscount)}</b></div>}
-        {show.discounts && <div className="receipt-line"><span>Extra Tag Instagram 5%</span><b>-{rupiah(order.totals.tagInstagramDiscount)}</b></div>}
+        {show.discounts && order.totals.tagInstagramDiscount > 0 && <div className="receipt-line"><span>Extra Tag Instagram 5%</span><b>-{rupiah(order.totals.tagInstagramDiscount)}</b></div>}
         <div className="receipt-total"><span>Total</span><b>{rupiah(order.totals.finalTotal)}</b></div>
         {order.instagramTagNote && <p>IG proof: {order.instagramTagNote}</p>}
         {!!order.payments?.length && (
@@ -620,6 +621,7 @@ function PromoPage({ promos, setPromos }: { promos: Promo[]; setPromos: (promos:
 function MenuPage({ categories, items, setCategories, setItems, onRestoreDefaults }: { categories: MenuCategory[]; items: MenuItem[]; setCategories: (categories: MenuCategory[]) => void; setItems: (items: MenuItem[]) => void; onRestoreDefaults: () => void }) {
   const [catName, setCatName] = useState("");
   const [draft, setDraft] = useState<MenuItem>({ id: "", name: "", categoryId: "", price: 0, type: "drink", active: true });
+  const categoryOptions = categories.filter((category) => !["drinks", "drink", "food"].includes(category.name.trim().toLowerCase()));
   const saveCategory = () => {
     if (!catName.trim()) return;
     setCategories([...categories, { id: uid(), name: catName.trim(), active: true }]);
@@ -627,7 +629,7 @@ function MenuPage({ categories, items, setCategories, setItems, onRestoreDefault
   };
   const saveItem = () => {
     if (!draft.name.trim() || !draft.categoryId || draft.price <= 0) return alert("Lengkapi nama, kategori, dan harga.");
-    const next = { ...draft, id: draft.id || uid() };
+    const next = { ...draft, id: draft.id || uid(), categoryName: categories.find((category) => category.id === draft.categoryId)?.name || draft.categoryName };
     setItems(items.some((item) => item.id === next.id) ? items.map((item) => (item.id === next.id ? next : item)) : [next, ...items]);
     setDraft({ id: "", name: "", categoryId: "", price: 0, type: "drink", active: true });
   };
@@ -647,13 +649,13 @@ function MenuPage({ categories, items, setCategories, setItems, onRestoreDefault
           <h3>Menu Items</h3>
           <div className="form-grid">
             <label>Item Name<input value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} /></label>
-            <label>Category<select value={draft.categoryId} onChange={(event) => setDraft({ ...draft, categoryId: event.target.value })}><option value="">Pilih</option>{categories.map((cat) => <option key={cat.id} value={cat.id}>{cat.name}</option>)}</select></label>
+            <label>Category<select value={draft.categoryId} onChange={(event) => setDraft({ ...draft, categoryId: event.target.value, categoryName: categories.find((cat) => cat.id === event.target.value)?.name })}><option value="">Pilih</option>{categoryOptions.map((cat) => <option key={cat.id} value={cat.id}>{cat.name}</option>)}</select></label>
             <label>Price<input value={draft.price || ""} onChange={(event) => setDraft({ ...draft, price: parseNumber(event.target.value) })} /></label>
             <label>Type<select value={draft.type} onChange={(event) => setDraft({ ...draft, type: event.target.value as MenuItem["type"] })}><option value="drink">Drink</option><option value="food">Food</option></select></label>
             <label className="check"><input type="checkbox" checked={draft.active} onChange={(event) => setDraft({ ...draft, active: event.target.checked })} /> Active</label>
           </div>
           <button className="primary" onClick={saveItem}>Simpan Item</button>
-          <SimpleTable rows={items.map((item) => ({ ...item, category: categories.find((cat) => cat.id === item.categoryId)?.name || "-" }))} columns={["name", "category", "price", "type", "active"]} onEdit={(item) => setDraft(item)} onDelete={(item) => confirm("Hapus menu item?") && setItems(items.filter((row) => row.id !== item.id))} />
+          <SimpleTable rows={items.map((item) => ({ ...item, category: categories.find((cat) => cat.id === item.categoryId)?.name || item.categoryName || "-" }))} columns={["name", "category", "price", "type", "active"]} onEdit={(item) => setDraft(item)} onDelete={(item) => confirm("Hapus menu item?") && setItems(items.filter((row) => row.id !== item.id))} />
         </div>
       </div>
     </section>

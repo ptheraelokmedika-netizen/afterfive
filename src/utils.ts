@@ -106,6 +106,7 @@ export const afterFiveDefaults = () => {
     id: uid(),
     name,
     categoryId: category.id,
+    categoryName: category.name,
     price,
     type: "drink",
     active: true,
@@ -139,4 +140,45 @@ export const afterFiveDefaults = () => {
     { id: uid(), name: "Tag Instagram Extra 5%", code: "TAGIG5", discount: { type: "percentage", amount: 5 }, appliesTo: "tag-instagram", active: true },
   ];
   return { categories: [coffee, nonCoffee], menuItems, promos };
+};
+
+export const mergeAfterFiveDefaults = <T extends { categories?: MenuCategory[]; menuItems?: MenuItem[]; promos?: Promo[] }>(data: T) => {
+  const defaults = afterFiveDefaults();
+  const categories = [...(data.categories ?? [])];
+  const findCategory = (name: string) => categories.find((category) => category.name.trim().toLowerCase() === name.toLowerCase());
+  const ensureCategory = (name: "Coffee" | "Non Coffee", sortOrder: number) => {
+    const existing = findCategory(name);
+    if (existing) {
+      existing.active = true;
+      existing.type = "drink";
+      existing.sortOrder = existing.sortOrder ?? sortOrder;
+      return existing;
+    }
+    const created: MenuCategory = { id: uid(), name, active: true, type: "drink", sortOrder };
+    categories.push(created);
+    return created;
+  };
+  const coffee = ensureCategory("Coffee", 1);
+  const nonCoffee = ensureCategory("Non Coffee", 2);
+  const categoryForDefault = (index: number) => (index > 10 ? nonCoffee : coffee);
+  const existingItems = new Set((data.menuItems ?? []).map((item) => item.name.trim().toLowerCase()));
+  const menuItems = [
+    ...(data.menuItems ?? []).map((item) => ({
+      ...item,
+      categoryName: item.categoryName ?? categories.find((category) => category.id === item.categoryId)?.name ?? "",
+    })),
+    ...defaults.menuItems
+      .map((item, index) => ({ item, index }))
+      .filter(({ item }) => !existingItems.has(item.name.trim().toLowerCase()))
+      .map(({ item, index }) => {
+        const category = categoryForDefault(index);
+        return { ...item, id: uid(), categoryId: category.id, categoryName: category.name, type: "drink" as const, active: true };
+      }),
+  ];
+  const existingPromos = new Set((data.promos ?? []).map((promo) => promo.code.trim().toLowerCase()));
+  const promos = [
+    ...(data.promos ?? []),
+    ...defaults.promos.filter((promo) => !existingPromos.has(promo.code.trim().toLowerCase())).map((promo) => ({ ...promo, id: uid() })),
+  ];
+  return { categories, menuItems, promos };
 };

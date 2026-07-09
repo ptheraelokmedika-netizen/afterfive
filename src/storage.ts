@@ -1,5 +1,5 @@
 import type { PosData, StoreSettings } from "./types";
-import { afterFiveDefaults } from "./utils";
+import { afterFiveDefaults, mergeAfterFiveDefaults } from "./utils";
 
 const KEY = "after-five-pos-data-v1";
 
@@ -41,11 +41,15 @@ export const loadData = (): PosData => {
       return { ...blankData(), ...seeded };
     }
     const parsed = JSON.parse(raw) as Partial<PosData>;
-    const seeded = (!parsed.categories?.length && !parsed.menuItems?.length) ? afterFiveDefaults() : null;
+    const seeded = !parsed.menuItems?.length ? mergeAfterFiveDefaults(parsed) : {
+      categories: parsed.categories ?? [],
+      menuItems: parsed.menuItems ?? [],
+      promos: parsed.promos ?? [],
+    };
     return {
-      categories: parsed.categories ?? seeded?.categories ?? [],
-      menuItems: parsed.menuItems ?? seeded?.menuItems ?? [],
-      promos: parsed.promos?.length ? parsed.promos : seeded?.promos ?? [],
+      categories: seeded.categories,
+      menuItems: seeded.menuItems,
+      promos: seeded.promos,
       orders: (parsed.orders ?? []).map((order) => ({
         ...order,
         payments: order.payments ?? [{ id: "legacy-payment", method: order.paymentMethod ?? "Cash", amount: order.totals?.finalTotal ?? 0, note: "" }],

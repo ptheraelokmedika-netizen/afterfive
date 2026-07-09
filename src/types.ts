@@ -16,6 +16,7 @@ export interface MenuItem {
   id: string;
   name: string;
   categoryId: string;
+  categoryName?: string;
   price: number;
   type: MenuItemType;
   active: boolean;
