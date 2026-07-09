@@ -35,11 +35,13 @@ function App() {
   const [editingOrderId, setEditingOrderId] = useState("");
   const [receiptOrder, setReceiptOrder] = useState<Order | null>(null);
   const [detailOrder, setDetailOrder] = useState<Order | null>(null);
+  const [draftMessage, setDraftMessage] = useState("");
   const [recapStart, setRecapStart] = useState(todayInput());
   const [recapEnd, setRecapEnd] = useState(todayInput());
   const [historyFilters, setHistoryFilters] = useState({ start: "", end: "", status: "all", method: "all", search: "" });
   const importInput = useRef<HTMLInputElement>(null);
   const logoInput = useRef<HTMLInputElement>(null);
+  const suppressAutoSaveRef = useRef(false);
 
   useEffect(() => saveData(data), [data]);
 
@@ -64,7 +66,7 @@ function App() {
   };
   const visibleItems = data.menuItems.filter((item) => item.active && (selectedCategory === "all" || item.categoryId === selectedCategory || item.categoryName === categoryName(selectedCategory)) && matchesSearch(item));
   const searchResults = data.menuItems.filter((item) => item.active && matchesSearch(item)).slice(0, 8);
-  const heldOrders = data.orders.filter((order) => order.status === "Hold" || order.status === "Partial");
+  const heldOrders = data.orders.filter((order) => order.status === "Draft" || order.status === "Hold" || order.status === "Partial");
 
   const updateData = (next: Partial<PosData>) => setData((current) => ({ ...current, ...next }));
 
@@ -80,6 +82,7 @@ function App() {
     setTagInstagramEnabled(false);
     setInstagramTagNote("");
     setEditingOrderId("");
+    setDraftMessage("");
   };
 
   useEffect(() => {
@@ -107,7 +110,14 @@ function App() {
   };
 
   const patchCart = (id: string, patch: Partial<CartItem>) => setCart((current) => current.map((item) => (item.id === id ? { ...item, ...patch } : item)));
-  const removeCart = (id: string) => setCart((current) => current.filter((item) => item.id !== id));
+  const removeCart = (id: string) => setCart((current) => {
+    const next = current.filter((item) => item.id !== id);
+    if (next.length === 0 && editingOrderId) {
+      updateData({ orders: data.orders.filter((order) => !(order.id === editingOrderId && order.status === "Draft")) });
+      setEditingOrderId("");
+    }
+    return next;
+  });
   const setMenuQuantity = (itemId: string, quantity: number) => setMenuQuantities((current) => ({ ...current, [itemId]: Math.max(1, quantity) }));
   const menuQuantity = (itemId: string) => menuQuantities[itemId] ?? 1;
   const changeCartQuantity = (item: CartItem, quantity: number) => {
@@ -118,24 +128,25 @@ function App() {
     patchCart(item.id, { quantity });
   };
 
-  const buildOrder = (status: PaymentStatus, preview = false): Order | null => {
+  const buildOrder = (status: PaymentStatus, preview = false, options: { allowTempName?: boolean; silent?: boolean } = {}): Order | null => {
     if (cart.length === 0) {
-      alert("Tambahkan item terlebih dahulu.");
+      if (!options.silent) alert("Tambahkan item terlebih dahulu.");
       return null;
     }
-    if ((status === "Hold" || status === "Partial") && !customerName.trim()) {
-      alert("Nama customer / nama pesanan wajib diisi untuk Hold / Partial.");
+    if ((status === "Hold" || status === "Partial") && !customerName.trim() && !options.allowTempName) {
+      if (!options.silent) alert("Nama customer / nama pesanan wajib diisi untuk Hold / Partial.");
       return null;
     }
     const now = new Date().toISOString();
     const existing = data.orders.find((order) => order.id === editingOrderId);
     const orderPayments = payments.filter((payment) => payment.amount > 0 || payment.note.trim());
+    const draftName = `Draft Order ${new Date().toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })}`;
     return {
       id: preview ? `preview-${uid()}` : existing?.id || uid(),
       orderNumber: existing?.orderNumber || (preview ? makePreviewNumber() : makeOrderNumber(data.orders)),
       createdAt: existing?.createdAt || now,
       updatedAt: now,
-      customerName: customerName.trim(),
+      customerName: customerName.trim() || (options.allowTempName ? draftName : ""),
       cashierName: cashierName.trim(),
       note: note.trim(),
       items: cart,
@@ -162,14 +173,73 @@ function App() {
   };
 
   const saveOrder = (requestedStatus: PaymentStatus) => {
+    suppressAutoSaveRef.current = true;
     const status = requestedStatus === "Paid" ? resolvePaymentStatus() : requestedStatus;
     const order = buildOrder(status);
-    if (!order) return;
+    if (!order) {
+      suppressAutoSaveRef.current = false;
+      return;
+    }
     const orders = data.orders.some((row) => row.id === order.id) ? data.orders.map((row) => (row.id === order.id ? order : row)) : [order, ...data.orders];
     updateData({ orders });
     resetSale();
     if (status === "Paid" && data.settings.autoOpenReceipt) setReceiptOrder(order);
     if (status === "Hold" || status === "Partial") setPage("holds");
+    window.setTimeout(() => { suppressAutoSaveRef.current = false; }, 400);
+  };
+
+  const autoSaveDraftNow = (showToast = false) => {
+    if (!data.settings.autoSaveUnpaidOrders || cart.length === 0 || suppressAutoSaveRef.current) return;
+    const status: PaymentStatus = totalPaid > 0 && totalPaid < totals.finalTotal ? "Partial" : "Draft";
+    const order = buildOrder(status, false, { allowTempName: true, silent: true });
+    if (!order) return;
+    const nextOrders = data.orders.some((row) => row.id === order.id) ? data.orders.map((row) => (row.id === order.id ? order : row)) : [order, ...data.orders];
+    const nextData = { ...data, orders: nextOrders };
+    setData(nextData);
+    setEditingOrderId(order.id);
+    saveData(nextData);
+    if (showToast) {
+      setDraftMessage("Pesanan otomatis disimpan sebagai draft.");
+      window.setTimeout(() => setDraftMessage(""), 2200);
+    }
+    if (isSupabaseConfigured) {
+      window.setTimeout(() => pushLocalToSupabase(nextData).catch(() => undefined), 1200);
+    }
+  };
+
+  useEffect(() => {
+    if (!data.settings.autoSaveUnpaidOrders || cart.length === 0 || suppressAutoSaveRef.current) return;
+    const timer = window.setTimeout(() => autoSaveDraftNow(false), 2500);
+    return () => window.clearTimeout(timer);
+  }, [cart, globalDiscount, promoId, customerName, cashierName, note, payments, softOpeningEnabled, tagInstagramEnabled, instagramTagNote, data.settings.autoSaveUnpaidOrders]);
+
+  useEffect(() => {
+    const onBeforeUnload = () => {
+      if (data.settings.autoSaveUnpaidOrders && cart.length > 0 && !suppressAutoSaveRef.current) autoSaveDraftNow(false);
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [data, cart, globalDiscount, promoId, customerName, cashierName, note, payments, softOpeningEnabled, tagInstagramEnabled, instagramTagNote]);
+
+  const navigatePage = (nextPage: Page) => {
+    if (nextPage !== "pos" && cart.length > 0) {
+      if (data.settings.autoSaveUnpaidOrders) autoSaveDraftNow(true);
+      else {
+        if (!confirm("Pesanan belum disimpan. Simpan sebagai hold sebelum pindah halaman?")) return;
+        saveOrder("Hold");
+        return;
+      }
+    }
+    setPage(nextPage);
+  };
+
+  const discardOrder = () => {
+    if (!confirm("Buang pesanan ini? Data pesanan tidak akan disimpan.")) return;
+    suppressAutoSaveRef.current = true;
+    const nextOrders = editingOrderId ? data.orders.filter((order) => !(order.id === editingOrderId && order.status === "Draft")) : data.orders;
+    updateData({ orders: nextOrders });
+    resetSale();
+    window.setTimeout(() => { suppressAutoSaveRef.current = false; }, 400);
   };
 
   const viewBill = (print = false) => {
@@ -273,13 +343,13 @@ function App() {
             </div>
           </div>
           <nav>
-            <NavButton active={page === "pos"} icon={<ShoppingCart />} label="Pesanan" onClick={() => setPage("pos")} />
-            <NavButton active={page === "holds"} icon={<Save />} label={`Hold Orders (${heldOrders.length})`} onClick={() => setPage("holds")} />
-            <NavButton active={page === "recap"} icon={<CalendarDays />} label="Rekap Harian" onClick={() => setPage("recap")} />
-            <NavButton active={page === "history"} icon={<History />} label="Riwayat" onClick={() => setPage("history")} />
-            <NavButton active={page === "promos"} icon={<Tags />} label="Promo" onClick={() => setPage("promos")} />
-            <NavButton active={page === "menu"} icon={<FileText />} label="Menu" onClick={() => setPage("menu")} />
-            <NavButton active={page === "settings"} icon={<Settings />} label="Pengaturan" onClick={() => setPage("settings")} />
+            <NavButton active={page === "pos"} icon={<ShoppingCart />} label="Pesanan" onClick={() => navigatePage("pos")} />
+            <NavButton active={page === "holds"} icon={<Save />} label={`Draft / Hold (${heldOrders.length})`} onClick={() => navigatePage("holds")} />
+            <NavButton active={page === "recap"} icon={<CalendarDays />} label="Rekap Harian" onClick={() => navigatePage("recap")} />
+            <NavButton active={page === "history"} icon={<History />} label="Riwayat" onClick={() => navigatePage("history")} />
+            <NavButton active={page === "promos"} icon={<Tags />} label="Promo" onClick={() => navigatePage("promos")} />
+            <NavButton active={page === "menu"} icon={<FileText />} label="Menu" onClick={() => navigatePage("menu")} />
+            <NavButton active={page === "settings"} icon={<Settings />} label="Pengaturan" onClick={() => navigatePage("settings")} />
           </nav>
         </aside>
 
@@ -348,17 +418,33 @@ function App() {
                   <h2>Pesanan</h2>
                   <strong>{rupiah(totals.finalTotal)}</strong>
                 </div>
+                {draftMessage && <div className="draft-toast">{draftMessage}</div>}
                 <div className="cart-list">
                   {cart.map((item) => (
                     <div className="cart-row" key={item.id}>
-                      <div className="cart-item-main">
-                        <strong>{item.name}</strong>
-                        <small><span className={`cart-badge ${item.categoryName.toLowerCase().replace(/\s+/g, "-")}`}>{item.categoryName}</span> {rupiah(item.price)}</small>
+                      <div className="cart-line cart-line-title">
+                        <div className="cart-item-main">
+                          <strong>{item.name}</strong>
+                          <small><span className={`cart-badge ${item.categoryName.toLowerCase().replace(/\s+/g, "-")}`}>{item.categoryName}</span> <span className="cart-badge type">{item.type === "drink" ? "Drink" : "Food"}</span></small>
+                        </div>
+                        <button className="icon danger" title="Hapus item" onClick={() => removeCart(item.id)}><Trash2 size={16} /></button>
                       </div>
-                      <QuantityStepper value={item.quantity} onChange={(quantity) => changeCartQuantity(item, quantity)} />
-                      <DiscountEditor value={item.discount} onChange={(discount) => patchCart(item.id, { discount })} label="Diskon Item" />
-                      <strong className="line-total">{rupiah(item.price * item.quantity)}</strong>
-                      <button className="icon danger" title="Hapus item" onClick={() => removeCart(item.id)}><Trash2 size={16} /></button>
+                      <div className="cart-line cart-line-qty">
+                        <span className="cart-meta-label">Qty</span>
+                        <QuantityStepper value={item.quantity} onChange={(quantity) => changeCartQuantity(item, quantity)} />
+                        <span className="cart-price"><b>Harga</b>{rupiah(item.price)}</span>
+                      </div>
+                      <div className="cart-line cart-line-money">
+                        <div className="cart-discount">
+                          <span className="cart-meta-label">Diskon</span>
+                          {item.discount.amount > 0 ? <span>{item.discount.type === "percentage" ? `${item.discount.amount}%` : rupiah(item.discount.amount)}</span> : <span>-</span>}
+                          <details>
+                            <summary>Edit Diskon</summary>
+                            <DiscountEditor value={item.discount} onChange={(discount) => patchCart(item.id, { discount })} label="Diskon Item" />
+                          </details>
+                        </div>
+                        <strong className="line-total"><span>Total</span>{rupiah(item.price * item.quantity)}</strong>
+                      </div>
                     </div>
                   ))}
                   {cart.length === 0 && <EmptyState title="Keranjang kosong" text="Pilih item menu untuk membuat pesanan." />}
@@ -399,6 +485,7 @@ function App() {
                 <div className="actions">
                   <button onClick={() => viewBill(false)}>View Bill</button>
                   <button onClick={() => viewBill(true)}><Printer size={16} /> Print Bill</button>
+                  <button className="ghost" onClick={discardOrder}>Jangan Simpan</button>
                   <button className="secondary" onClick={() => saveOrder("Hold")}>Hold Order</button>
                   <button className="primary" onClick={() => saveOrder("Paid")}>Bayar & Simpan</button>
                 </div>
@@ -406,14 +493,14 @@ function App() {
             </section>
           )}
 
-          {page === "holds" && <OrderTable title="Hold Orders" orders={heldOrders} onView={setDetailOrder} onPrint={setReceiptOrder} onEdit={reopenOrder} onPaid={markPaid} onCancel={cancelOrder} />}
+          {page === "holds" && <OrderTable title="Draft / Hold Orders" orders={heldOrders} onView={setDetailOrder} onPrint={setReceiptOrder} onEdit={reopenOrder} onPaid={markPaid} onCancel={cancelOrder} />}
           {page === "history" && (
             <section className="panel">
               <div className="panel-head"><h1>Riwayat Transaksi</h1></div>
               <div className="filters">
                 <input type="date" value={historyFilters.start} onChange={(event) => setHistoryFilters({ ...historyFilters, start: event.target.value })} />
                 <input type="date" value={historyFilters.end} onChange={(event) => setHistoryFilters({ ...historyFilters, end: event.target.value })} />
-                <select value={historyFilters.status} onChange={(event) => setHistoryFilters({ ...historyFilters, status: event.target.value })}><option value="all">Semua Status</option><option>Paid</option><option>Hold</option><option>Partial</option><option>Cancelled</option></select>
+                <select value={historyFilters.status} onChange={(event) => setHistoryFilters({ ...historyFilters, status: event.target.value })}><option value="all">Semua Status</option><option>Draft</option><option>Paid</option><option>Hold</option><option>Partial</option><option>Cancelled</option></select>
                 <select value={historyFilters.method} onChange={(event) => setHistoryFilters({ ...historyFilters, method: event.target.value })}><option value="all">Semua Metode</option>{paymentMethods.map((method) => <option key={method}>{method}</option>)}</select>
                 <input placeholder="Cari order/customer" value={historyFilters.search} onChange={(event) => setHistoryFilters({ ...historyFilters, search: event.target.value })} />
               </div>
@@ -456,7 +543,7 @@ function App() {
                   setData({ ...data, settings: { ...data.settings, printer: { ...data.settings.printer, lastConnectedPrinterName: name } } });
                   alert(`Printer connected: ${name}`);
                 } catch (error) {
-                  alert(error instanceof Error ? error.message : "Printer connection failed.");
+                  alert(error instanceof Error ? error.message : "Printer belum bisa connect via browser. Gunakan Browser Print 80mm.");
                 }
               }}
             />
@@ -464,7 +551,14 @@ function App() {
         </main>
       </div>
 
-      {receiptOrder && <ReceiptModal order={receiptOrder} settings={data.settings} onClose={() => setReceiptOrder(null)} />}
+      {receiptOrder && (
+        <ReceiptModal
+          order={receiptOrder}
+          settings={data.settings}
+          onClose={() => setReceiptOrder(null)}
+          onSwitchBrowserPrint={() => setData({ ...data, settings: { ...data.settings, printer: { ...data.settings.printer, profile: "browser", receiptWidth: "80mm" } } })}
+        />
+      )}
       {detailOrder && <DetailModal order={detailOrder} onClose={() => setDetailOrder(null)} onPrint={() => setReceiptOrder(detailOrder)} />}
     </>
   );
@@ -534,8 +628,8 @@ function OrderTable({ title, orders, onView, onPrint, onEdit, onPaid, onCancel }
                 <td className="row-actions">
                   <button onClick={() => onView(order)}>Detail</button>
                   <button onClick={() => onPrint(order)}>View Receipt</button>
-                  {(order.status === "Hold" || order.status === "Partial") && <button onClick={() => onEdit(order)}>Edit</button>}
-                  {(order.status === "Hold" || order.status === "Partial") && <button onClick={() => onPaid(order)}>Mark Paid</button>}
+                  {(order.status === "Draft" || order.status === "Hold" || order.status === "Partial") && <button onClick={() => onEdit(order)}>Edit</button>}
+                  {(order.status === "Draft" || order.status === "Hold" || order.status === "Partial") && <button onClick={() => onPaid(order)}>Mark Paid</button>}
                   {order.status !== "Cancelled" && <button className="danger-text" onClick={() => onCancel(order)}>Cancel</button>}
                 </td>
               </tr>
@@ -548,7 +642,7 @@ function OrderTable({ title, orders, onView, onPrint, onEdit, onPaid, onCancel }
   );
 }
 
-function ReceiptModal({ order, settings, onClose }: { order: Order; settings: PosData["settings"]; onClose: () => void }) {
+function ReceiptModal({ order, settings, onClose, onSwitchBrowserPrint }: { order: Order; settings: PosData["settings"]; onClose: () => void; onSwitchBrowserPrint: () => void }) {
   const [directMessage, setDirectMessage] = useState("");
   const printLabel = order.status === "Paid" ? "Print Receipt" : "Print Bill";
   return (
@@ -557,18 +651,23 @@ function ReceiptModal({ order, settings, onClose }: { order: Order; settings: Po
         <div className="modal-actions thermal-actions no-print">
           <button className="primary" onClick={() => setTimeout(() => window.print(), 50)}><Printer size={16} /> {printLabel}</button>
           {isDirectThermalSupported() && (
-            <button onClick={async () => {
+            <button className="experimental-print" onClick={async () => {
               try {
                 await directPrintThermal(order, settings);
               } catch (error) {
-                setDirectMessage(error instanceof Error ? error.message : "Direct print failed. Gunakan Browser Print.");
+                setDirectMessage(error instanceof Error ? error.message : "Printer belum bisa connect via browser. Gunakan Browser Print 80mm.");
               }
-            }}>Direct Print Thermal</button>
+            }}>Coba Direct Bluetooth (Experimental)</button>
           )}
           <button onClick={onClose}>Close</button>
         </div>
         {!isDirectThermalSupported() && <p className="printer-note no-print">Direct print belum didukung di browser ini. Gunakan Browser Print.</p>}
-        {directMessage && <p className="printer-note no-print">{directMessage}</p>}
+        {directMessage && (
+          <div className="printer-note printer-warning no-print">
+            <p>{directMessage}</p>
+            <button onClick={onSwitchBrowserPrint}>Switch to Browser Print</button>
+          </div>
+        )}
         <ThermalReceipt order={order} settings={settings} />
       </div>
     </div>
@@ -578,7 +677,7 @@ function ReceiptModal({ order, settings, onClose }: { order: Order; settings: Po
 function ThermalReceipt({ order, settings }: { order: Order; settings: PosData["settings"] }) {
   const show = settings.receiptVisibility;
   const printer = settings.printer;
-  const statusText = order.status === "Paid" ? "PAID" : order.status === "Partial" ? "PARTIAL / BELUM LUNAS" : order.status === "Hold" ? "HOLD / BELUM LUNAS" : "BELUM LUNAS";
+  const statusText = order.status === "Paid" ? "PAID" : order.status === "Partial" ? "PARTIAL" : order.status === "Hold" || order.status === "Draft" ? "BELUM LUNAS" : "BELUM LUNAS";
   return (
     <div className={`thermal-print-area thermal-${printer.receiptWidth === "58mm" ? "58" : "80"}`}>
       <div className={`receipt thermal-receipt ${printer.density}`}>
@@ -672,7 +771,7 @@ function RecapPage({ orders, start, end, setStart, setEnd }: { orders: Order[]; 
         <div className="stat-grid">
           <Stat label="Total Orders" value={orders.length} />
           <Stat label="Paid Orders" value={paid.length} />
-          <Stat label="Unpaid/Hold" value={orders.filter((order) => order.status === "Hold" || order.status === "Partial").length} />
+          <Stat label="Unpaid/Hold" value={orders.filter((order) => order.status === "Draft" || order.status === "Hold" || order.status === "Partial").length} />
           <Stat label="Cancelled" value={orders.filter((order) => order.status === "Cancelled").length} />
           <Stat label="Gross Sales" value={rupiah(totals.gross)} />
           <Stat label="Diskon Item" value={rupiah(totals.item)} />
@@ -814,10 +913,14 @@ function SettingsPage({ data, setData, logoInput, importInput, onLogo, onExport,
           <button onClick={() => importInput.current?.click()}><Upload size={16} /> Import backup JSON</button>
         </div>
       </div>
+      <div className="data-panel">
+        <h2>Settings &gt; POS</h2>
+        <label className="check"><input type="checkbox" checked={settings.autoSaveUnpaidOrders} onChange={(event) => patch({ autoSaveUnpaidOrders: event.target.checked })} /> Auto-save unpaid order when leaving page</label>
+      </div>
       <div className="data-panel printer-panel">
         <h2>Settings &gt; Printer</h2>
         <div className="form-grid">
-          <label>Printer profile<select value={settings.printer.profile} onChange={(event) => patchPrinter({ profile: event.target.value as typeof settings.printer.profile })}><option value="browser">Browser Print</option><option value="iware-q280">iWare Q280 / ESC-POS Experimental</option></select></label>
+          <label>Printer mode<select value={settings.printer.profile} onChange={(event) => patchPrinter({ profile: event.target.value as typeof settings.printer.profile })}><option value="browser">Recommended: Browser Print 80mm</option><option value="iware-q280">Experimental: Direct Bluetooth / ESC-POS</option></select></label>
           <label>Default receipt width<select value={settings.printer.receiptWidth} onChange={(event) => patchPrinter({ receiptWidth: event.target.value as "58mm" | "80mm", })}><option value="80mm">80mm</option><option value="58mm">58mm</option></select></label>
           <label>Receipt density<select value={settings.printer.density} onChange={(event) => patchPrinter({ density: event.target.value as typeof settings.printer.density })}><option value="compact">Compact</option><option value="normal">Normal</option></select></label>
           <label>Paper cut instruction<select value={settings.printer.paperCut} onChange={(event) => patchPrinter({ paperCut: event.target.value as typeof settings.printer.paperCut })}><option value="auto">Auto cut if supported</option><option value="manual">Manual tear</option></select></label>
@@ -827,15 +930,16 @@ function SettingsPage({ data, setData, logoInput, importInput, onLogo, onExport,
           <label className="check"><input type="checkbox" checked={settings.printer.showQrOrderNumber} onChange={(event) => patchPrinter({ showQrOrderNumber: event.target.checked })} /> Show QR/order number</label>
         </div>
         <div className="stat-grid">
-          <Stat label="Printer mode" value={settings.printer.profile === "browser" ? "Browser print mode active" : "ESC/POS experimental"} />
+          <Stat label="Printer mode" value={settings.printer.profile === "browser" ? "Browser Print 80mm active" : "Direct Bluetooth experimental"} />
           <Stat label="ESC/POS support" value={isDirectThermalSupported() ? "Detected" : "Not detected"} />
           <Stat label="Last printer" value={settings.printer.lastConnectedPrinterName || "-"} />
         </div>
         <div className="actions">
-          <button disabled={!isDirectThermalSupported()} onClick={onConnectPrinter}>Connect Thermal Printer</button>
+          <button onClick={() => patchPrinter({ profile: "browser", receiptWidth: "80mm" })}>Switch to Browser Print</button>
+          <button className="experimental-print" disabled={!isDirectThermalSupported()} onClick={onConnectPrinter}>Coba Direct Bluetooth (Experimental)</button>
         </div>
-        <p className="help-text">Untuk HP Android, pair printer iWare Q280 di Bluetooth terlebih dahulu. Untuk mode Browser Print, pilih printer thermal di print dialog. Untuk hasil struk memanjang otomatis, gunakan paper size 80mm/roll/continuous di driver printer jika tersedia.</p>
-        <p className="help-text">Direct ESC/POS adalah experimental dan tergantung dukungan browser + tipe Bluetooth printer. Browser print tetap mode utama.</p>
+        <p className="help-text warning-text">Mode direct Bluetooth masih experimental. Banyak printer thermal Bluetooth seperti iWare Q280 memakai Bluetooth Classic/SPP sehingga mungkin tidak bisa connect langsung dari browser. Jika pairing bolak-balik atau gagal, gunakan Browser Print.</p>
+        <p className="help-text">Untuk HP Android: pair iWare Q280 dari Bluetooth Settings HP terlebih dahulu. Lalu gunakan Print Bill/Print Receipt dan pilih printer di print dialog Android. Jika printer tidak muncul, install/aktifkan print service/driver thermal printer yang mendukung iWare Q280.</p>
         <p className="help-text">Jika Chrome menampilkan URL/tanggal di struk, matikan headers/footers pada dialog print.</p>
       </div>
     </section>

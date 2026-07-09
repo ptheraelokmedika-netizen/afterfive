@@ -2,6 +2,9 @@
 
 interface BluetoothDevice {
   name?: string;
+  gatt?: {
+    connect(): Promise<unknown>;
+  };
 }
 
 interface BluetoothRequestDeviceOptions {

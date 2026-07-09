@@ -12,6 +12,7 @@ export const defaultSettings: StoreSettings = {
   footerNote: "Terima kasih.",
   receiptSize: "80mm",
   autoOpenReceipt: true,
+  autoSaveUnpaidOrders: true,
   printer: {
     profile: "browser",
     receiptWidth: "80mm",

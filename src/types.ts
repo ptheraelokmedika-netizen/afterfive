@@ -1,6 +1,6 @@
 export type DiscountType = "percentage" | "nominal";
 export type PaymentMethod = "Cash" | "QRIS" | "Debit" | "Transfer" | "E-wallet" | "Other";
-export type PaymentStatus = "Paid" | "Hold" | "Partial" | "Cancelled" | "Unpaid";
+export type PaymentStatus = "Draft" | "Paid" | "Hold" | "Partial" | "Cancelled" | "Unpaid";
 export type ReceiptSize = "58mm" | "80mm" | "A5" | "A4";
 export type MenuItemType = "food" | "drink";
 export type PrinterProfile = "browser" | "iware-q280";
@@ -115,6 +115,7 @@ export interface StoreSettings {
   footerNote: string;
   receiptSize: ReceiptSize;
   autoOpenReceipt: boolean;
+  autoSaveUnpaidOrders: boolean;
   printer: PrinterSettings;
   receiptVisibility: ReceiptVisibility;
 }
