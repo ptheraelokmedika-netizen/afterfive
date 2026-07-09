@@ -14,7 +14,7 @@ export const defaultSettings: StoreSettings = {
   autoOpenReceipt: true,
   autoSaveUnpaidOrders: true,
   printer: {
-    profile: "browser",
+    profile: "browser-80",
     receiptWidth: "80mm",
     density: "compact",
     autoOpenBillPreview: true,

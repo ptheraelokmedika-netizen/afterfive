@@ -3,7 +3,7 @@ export type PaymentMethod = "Cash" | "QRIS" | "Debit" | "Transfer" | "E-wallet" 
 export type PaymentStatus = "Draft" | "Paid" | "Hold" | "Partial" | "Cancelled" | "Unpaid";
 export type ReceiptSize = "58mm" | "80mm" | "A5" | "A4";
 export type MenuItemType = "food" | "drink";
-export type PrinterProfile = "browser" | "iware-q280";
+export type PrinterProfile = "browser-80" | "browser-58" | "direct" | "android-bridge" | "browser" | "iware-q280";
 export type ReceiptDensity = "compact" | "normal";
 export type PaperCutMode = "auto" | "manual";
 

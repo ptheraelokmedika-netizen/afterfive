@@ -1,5 +1,5 @@
 import type { Order, StoreSettings } from "../types";
-import { buildEscposBytes } from "./escpos";
+import { buildEscPosReceipt } from "./escposReceipt";
 
 type BluetoothDeviceWithName = BluetoothDevice & { name?: string };
 const FALLBACK_MESSAGE = "Printer belum bisa connect via browser. Gunakan Browser Print 80mm.";
@@ -26,7 +26,9 @@ export const connectThermalPrinter = async () => {
     optionalServices: [0xffe0, 0xfff0, "0000ffe0-0000-1000-8000-00805f9b34fb"],
   }));
   if (!device.gatt) throw new Error(FALLBACK_MESSAGE);
-  await withTimeout(device.gatt.connect());
+  const server = await withTimeout(device.gatt.connect());
+  const characteristic = await findWritableCharacteristic(server);
+  await withTimeout(characteristic.writeValue(new Uint8Array([0x1b, 0x40])));
   return (device as BluetoothDeviceWithName).name || "Thermal printer";
 };
 
@@ -38,7 +40,17 @@ export const directPrintThermal = async (order: Order, settings: StoreSettings) 
     optionalServices: [0xffe0, 0xfff0, "0000ffe0-0000-1000-8000-00805f9b34fb"],
   }));
   if (!device.gatt) throw new Error(FALLBACK_MESSAGE);
-  await withTimeout(device.gatt.connect());
-  buildEscposBytes(order, settings);
-  throw new Error(FALLBACK_MESSAGE);
+  const server = await withTimeout(device.gatt.connect());
+  const characteristic = await findWritableCharacteristic(server);
+  await withTimeout(characteristic.writeValue(buildEscPosReceipt(order, settings, settings.printer.receiptWidth)));
+};
+
+const findWritableCharacteristic = async (server: BluetoothRemoteGATTServer) => {
+  const services = await withTimeout(server.getPrimaryServices());
+  for (const service of services) {
+    const characteristics = await service.getCharacteristics();
+    const writable = characteristics.find((characteristic) => characteristic.properties.write || characteristic.properties.writeWithoutResponse);
+    if (writable) return writable;
+  }
+  throw new Error("Printer terlihat, tapi tidak menyediakan BLE write service yang bisa dipakai browser. Gunakan Browser Print atau Android print bridge.");
 };

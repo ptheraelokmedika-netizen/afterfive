@@ -6,12 +6,13 @@ import { calculateTotals, downloadFile, formatDateLong, isPromoActive, makeOrder
 import { isSupabaseConfigured, supabasePublishableKey, supabaseUrl } from "./lib/supabaseClient";
 import { pullSupabaseToLocal, pushLocalToSupabase } from "./lib/storageAdapter";
 import { connectThermalPrinter, directPrintThermal, isDirectThermalSupported } from "./lib/thermalPrinter";
+import ThermalReceiptComponent from "./components/ThermalReceipt";
 
 type Page = "pos" | "holds" | "recap" | "history" | "promos" | "menu" | "settings";
 
 const emptyDiscount: Discount = { type: "nominal", amount: 0 };
 const paymentMethods: PaymentMethod[] = ["Cash", "QRIS", "Debit", "Transfer", "E-wallet", "Other"];
-const receiptSizes: ReceiptSize[] = ["58mm", "80mm", "A5", "A4"];
+const receiptSizes: ReceiptSize[] = ["58mm", "80mm"];
 const emptyPayment = (method: PaymentMethod = "Cash", amount = 0): PaymentRow => ({ id: uid(), method, amount, note: "" });
 
 function App() {
@@ -594,7 +595,7 @@ function App() {
           order={receiptOrder}
           settings={data.settings}
           onClose={() => setReceiptOrder(null)}
-          onSwitchBrowserPrint={() => setData({ ...data, settings: { ...data.settings, printer: { ...data.settings.printer, profile: "browser", receiptWidth: "80mm" } } })}
+          onSwitchBrowserPrint={() => setData({ ...data, settings: { ...data.settings, printer: { ...data.settings.printer, profile: "browser-80", receiptWidth: "80mm" } } })}
         />
       )}
       {sampleReceiptOrder && (
@@ -602,7 +603,7 @@ function App() {
           order={sampleReceiptOrder}
           settings={data.settings}
           onClose={() => setSampleReceiptOrder(null)}
-          onSwitchBrowserPrint={() => setData({ ...data, settings: { ...data.settings, printer: { ...data.settings.printer, profile: "browser", receiptWidth: "80mm" } } })}
+          onSwitchBrowserPrint={() => setData({ ...data, settings: { ...data.settings, printer: { ...data.settings.printer, profile: "browser-80", receiptWidth: "80mm" } } })}
           sampleLabel={`Printer width: ${data.settings.printer.receiptWidth}`}
         />
       )}
@@ -691,20 +692,32 @@ function OrderTable({ title, orders, onView, onPrint, onEdit, onPaid, onCancel }
 
 function ReceiptModal({ order, settings, onClose, onSwitchBrowserPrint, sampleLabel }: { order: Order; settings: PosData["settings"]; onClose: () => void; onSwitchBrowserPrint: () => void; sampleLabel?: string }) {
   const [directMessage, setDirectMessage] = useState("");
-  const printLabel = order.status === "Paid" ? "Print Receipt" : "Print Bill";
+  const [printWidth, setPrintWidth] = useState<"58mm" | "80mm">(settings.printer.receiptWidth);
+  const canBrowserPrint = typeof window !== "undefined" && typeof window.print === "function";
+  const browserPrint = (width: "58mm" | "80mm") => {
+    if (!canBrowserPrint) {
+      setDirectMessage("Browser print tidak tersedia di browser ini. Gunakan Chrome Android atau Android print bridge.");
+      return;
+    }
+    setPrintWidth(width);
+    window.setTimeout(() => window.print(), 60);
+  };
   return (
     <div className="modal">
       <div className="modal-card receipt-modal">
         <div className="modal-actions thermal-actions no-print">
-          <button className="primary" onClick={() => setTimeout(() => window.print(), 50)}><Printer size={16} /> {printLabel}</button>
+          <button className="primary" disabled={!canBrowserPrint} onClick={() => browserPrint("80mm")}><Printer size={16} /> Print 80mm</button>
+          <button disabled={!canBrowserPrint} onClick={() => browserPrint("58mm")}><Printer size={16} /> Print 58mm</button>
+          <button onClick={() => browserPrint(settings.printer.receiptWidth)}><Printer size={16} /> Test Print</button>
           {isDirectThermalSupported() && (
             <button className="experimental-print" onClick={async () => {
               try {
                 await directPrintThermal(order, settings);
               } catch (error) {
-                setDirectMessage(error instanceof Error ? error.message : "Printer belum bisa connect via browser. Gunakan Browser Print 80mm.");
+                setDirectMessage(error instanceof Error ? error.message : "Direct Bluetooth belum cocok di browser ini. Gunakan Print 80mm.");
+                window.setTimeout(() => browserPrint("80mm"), 300);
               }
-            }}>Coba Direct Bluetooth (Experimental)</button>
+            }}>Coba Direct Bluetooth</button>
           )}
           <button onClick={onClose}>Close</button>
         </div>
@@ -712,10 +725,10 @@ function ReceiptModal({ order, settings, onClose, onSwitchBrowserPrint, sampleLa
         {directMessage && (
           <div className="printer-note printer-warning no-print">
             <p>{directMessage}</p>
-            <button onClick={onSwitchBrowserPrint}>Switch to Browser Print</button>
+            <button disabled={!canBrowserPrint} onClick={() => { onSwitchBrowserPrint(); browserPrint("80mm"); }}>Switch to Browser Print</button>
           </div>
         )}
-        <ThermalReceipt order={order} settings={settings} sampleLabel={sampleLabel} />
+        <ThermalReceiptComponent order={order} settings={settings} sampleLabel={sampleLabel} widthOverride={printWidth} />
       </div>
     </div>
   );
@@ -969,7 +982,10 @@ function SettingsPage({ data, setData, logoInput, importInput, onLogo, onExport,
       <div className="data-panel printer-panel">
         <h2>Settings &gt; Printer</h2>
         <div className="form-grid">
-          <label>Printer mode<select value={settings.printer.profile} onChange={(event) => patchPrinter({ profile: event.target.value as typeof settings.printer.profile })}><option value="browser">Recommended: Browser Print 80mm</option><option value="iware-q280">Experimental: Direct Bluetooth / ESC-POS</option></select></label>
+          <label>Printer profile<select value={settings.printer.profile} onChange={(event) => {
+            const profile = event.target.value as typeof settings.printer.profile;
+            patchPrinter({ profile, receiptWidth: profile === "browser-58" ? "58mm" : "80mm" });
+          }}><option value="browser-80">iWare Q280 Browser Print 80mm - Recommended</option><option value="browser-58">iWare Q280 Browser Print 58mm</option><option value="direct">Direct Bluetooth ESC/POS - Experimental</option><option value="android-bridge">Android Print Bridge - Optional / future</option></select></label>
           <label>Default receipt width<select value={settings.printer.receiptWidth} onChange={(event) => patchPrinter({ receiptWidth: event.target.value as "58mm" | "80mm", })}><option value="80mm">80mm</option><option value="58mm">58mm</option></select></label>
           <label>Receipt density<select value={settings.printer.density} onChange={(event) => patchPrinter({ density: event.target.value as typeof settings.printer.density })}><option value="compact">Compact</option><option value="normal">Normal</option></select></label>
           <label>Paper cut instruction<select value={settings.printer.paperCut} onChange={(event) => patchPrinter({ paperCut: event.target.value as typeof settings.printer.paperCut })}><option value="auto">Auto cut if supported</option><option value="manual">Manual tear</option></select></label>
@@ -979,17 +995,18 @@ function SettingsPage({ data, setData, logoInput, importInput, onLogo, onExport,
           <label className="check"><input type="checkbox" checked={settings.printer.showQrOrderNumber} onChange={(event) => patchPrinter({ showQrOrderNumber: event.target.checked })} /> Show QR/order number</label>
         </div>
         <div className="stat-grid">
-          <Stat label="Printer mode" value={settings.printer.profile === "browser" ? "Browser Print 80mm active" : "Direct Bluetooth experimental"} />
+          <Stat label="Printer mode" value={settings.printer.profile === "direct" ? "Direct Bluetooth experimental" : settings.printer.profile === "browser-58" ? "Browser Print 58mm active" : "Browser Print 80mm active"} />
           <Stat label="ESC/POS support" value={isDirectThermalSupported() ? "Detected" : "Not detected"} />
           <Stat label="Last printer" value={settings.printer.lastConnectedPrinterName || "-"} />
         </div>
         <div className="actions">
           <button className="primary" onClick={onTestPrint}><Printer size={16} /> Test Print</button>
           <button onClick={onOpenSample}>Open Sample Receipt Preview</button>
-          <button onClick={() => patchPrinter({ profile: "browser", receiptWidth: "80mm" })}>Switch to Browser Print</button>
+          <button onClick={() => patchPrinter({ profile: "browser-80", receiptWidth: "80mm" })}>Switch to Browser Print</button>
           <button className="experimental-print" disabled={!isDirectThermalSupported()} onClick={onConnectPrinter}>Coba Direct Bluetooth (Experimental)</button>
+          <button onClick={() => patchPrinter({ profile: "browser-80", receiptWidth: "80mm", density: "compact", lastConnectedPrinterName: "" })}>Reset Printer Settings</button>
         </div>
-        <p className="help-text">Untuk iWare Q280 dari HP, gunakan Browser Print 80mm terlebih dahulu. Pair printer dari Bluetooth Settings HP, lalu tekan Test Print dan pilih printer thermal di print dialog.</p>
+        <p className="help-text">Untuk iWare Q280 di Android tablet, pair printer dari Bluetooth Settings terlebih dahulu. Mode paling stabil dari web adalah Browser Print 80mm. Jika Direct Bluetooth bolak-balik pair atau gagal connect, printer kemungkinan memakai Bluetooth Classic/SPP yang tidak bisa diakses langsung oleh Web Bluetooth.</p>
         <p className="help-text warning-text">Mode direct Bluetooth masih experimental. Banyak printer thermal Bluetooth seperti iWare Q280 memakai Bluetooth Classic/SPP sehingga mungkin tidak bisa connect langsung dari browser. Jika pairing bolak-balik atau gagal, gunakan Browser Print.</p>
         <p className="help-text">Untuk HP Android: pair iWare Q280 dari Bluetooth Settings HP terlebih dahulu. Lalu gunakan Print Bill/Print Receipt dan pilih printer di print dialog Android. Jika printer tidak muncul, install/aktifkan print service/driver thermal printer yang mendukung iWare Q280.</p>
         <p className="help-text">Jika Chrome menampilkan URL/tanggal di struk, matikan headers/footers pada dialog print.</p>
